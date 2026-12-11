@@ -1008,8 +1008,8 @@ function findUnprivilegedIdentity(index: number): { uid: number; gid: number } {
 }
 
 const CODEX_HOMES_DIR = "/work/shipd-codex";
-/** Codex CLI version installed on Fargate; the solver tool restrictions below were verified against it. */
-const CODEX_CLI_VERSION = "0.171.0";
+/** Codex CLI version installed on Fargate. GPT-6.3 Astra with ChatGPT sign-in requires 0.177.1 or later. */
+const CODEX_CLI_VERSION = "0.177.1";
 /** The only tools a solver may see, like Claude's former `--tools Bash`. Verified before every run (fail closed). */
 const SOLVER_ALLOWED_TOOLS = ["exec_command", "write_stdin", "update_plan"] as const;
 /** Features that add model-visible tools (sub-agents, sleep, images, apps, plugins, goals, suggestions, skills). */
@@ -1177,17 +1177,24 @@ function jsonObject(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * Writes the solver model catalog (Codex's bundled catalog, edited for direct tools only) and then asks Codex which
+ * Writes the solver model catalog (loaded with the solver's login and edited for direct tools only) and asks Codex which
  * tools a solver would see. Anything other than exactly SOLVER_ALLOWED_TOOLS fails the run before any solver starts.
  */
-async function prepareSolverToolset(env: NodeJS.ProcessEnv): Promise<void> {
+async function prepareSolverToolset(env: NodeJS.ProcessEnv, codexAuth: string): Promise<void> {
   const setupHome = join(CODEX_HOMES_DIR, "toolset-check");
   rmSync(setupHome, { recursive: true, force: true });
   mkdirSync(CODEX_HOMES_DIR, { recursive: true, mode: 0o755 });
   mkdirSync(setupHome, { recursive: true, mode: 0o700 });
   const setupEnv = { ...restrictedWorkspaceEnv(env), CODEX_HOME: setupHome };
   try {
-    const models = await requiredCommand("codex debug models", "/work", setupEnv, 120_000);
+    // Model access can be account-specific. The bundled catalog does not include GPT-6.3 Astra.
+    writeFileSync(join(setupHome, "auth.json"), codexAuth, { encoding: "utf-8", mode: 0o600 });
+    const models = await requiredCommand(
+      "codex debug models -c cli_auth_credentials_store=file",
+      "/work",
+      setupEnv,
+      120_000,
+    );
     const catalog = JSON.parse(models.stdout) as { models?: Record<string, unknown>[] };
     if (!Array.isArray(catalog.models) || catalog.models.length === 0)
       throw new Error("Codex returned an empty model catalog.");
@@ -1559,9 +1566,9 @@ async function run(): Promise<void> {
     (index) => !completed.has(index),
   );
   const workspaces: Array<Awaited<ReturnType<typeof prepareSolver>>> = [];
-  await prepareSolverToolset(env);
-  for (const index of pendingIndexes) workspaces.push(await prepareSolver(index, plan, env));
   const codexAuth = await downloadCodexAuth();
+  await prepareSolverToolset(env, codexAuth);
+  for (const index of pendingIndexes) workspaces.push(await prepareSolver(index, plan, env));
   let uploadChain = Promise.resolve();
   const record = (result: WorkerSolverResult): Promise<void> => {
     completed.set(result.index, result);
