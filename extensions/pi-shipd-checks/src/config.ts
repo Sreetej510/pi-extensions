@@ -43,15 +43,15 @@ export const AUDITOR_CONCURRENCY_MAX = 8;
 export const AUDITOR_DEFAULT_CONCURRENCY = 4;
 
 /** Codex CLI models offered in `/checks --config`; any other saved model ID is passed through unchanged. */
-export const CODEX_MODELS = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"] as const;
+export const CODEX_MODELS = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"] as const;
 export const CODEX_REASONING_EFFORTS: readonly CodexReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const CODEX_SOLVER_DEFAULT_MODEL = "gpt-6.2-sol";
-const CODEX_REVIEWER_DEFAULT_MODEL = "gpt-6.3-astra";
+const CODEX_REVIEWER_DEFAULT_MODEL = "gpt-6.2-astra";
 /** Claude aliases saved by earlier versions, mapped to the comparable Codex tier. */
 const LEGACY_CLAUDE_MODELS: Record<string, string> = {
   haiku: "gpt-6-luna",
   sonnet: "gpt-6.2-sol",
-  opus: "gpt-6.3-astra",
+  opus: "gpt-6.2-astra",
 };
 
 function codexModel(value: unknown, fallback: string): string {
