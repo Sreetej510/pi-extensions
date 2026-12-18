@@ -1,10 +1,10 @@
-/** The `--solve` fairness reviewer: one read-only local Codex CLI session over all solver runs. */
+/** The `--solve` fairness and test-gap reviewer: one read-only local Codex CLI session over all solver runs. */
 
 import { runCodex } from "./codex-cli.js";
 import { buildSolverReviewPrompt } from "./prompts.js";
 import type { SolverReviewConfig, SolverReviewResult, SolverRunResult } from "./types.js";
 
-/** Runs the benchmark fairness reviewer as one read-only local Codex CLI session, like the auditor reviewers. */
+/** Reviews benchmark fairness and test gaps as one read-only local Codex CLI session, like the auditor reviewers. */
 export async function runSolverReview(opts: {
   tempDir: string;
   config: SolverReviewConfig;
@@ -12,6 +12,7 @@ export async function runSolverReview(opts: {
   solverResults: SolverRunResult[];
   testGuidelines: string;
   fairnessRules: string;
+  gapRules: string;
   /** Whether our solution.patch is in the workspace, so the reviewer also suggests improvements from the solvers. */
   hasReferenceSolution: boolean;
   cancelSignal: AbortSignal;
@@ -23,6 +24,7 @@ export async function runSolverReview(opts: {
       opts.solverResults,
       opts.testGuidelines,
       opts.fairnessRules,
+      opts.gapRules,
       opts.hasReferenceSolution,
     ),
     config: opts.config,

@@ -82,10 +82,12 @@ Shipd tokens; do not run overlapping invocations for the same challenge.
 
 `/checks --solve` runs the benchmark using `agent_prompt.md`; it requires `create_patches.sh`, that prompt file, and `Dockerfile`. Like the `quality-check` tool, it first runs `create_patches.sh` in the working directory to create `test.patch` (which supplies `test.sh` and the test files) and `solution.patch`, and stops if the script fails or does not create `test.patch`. The solver sees only clean `HEAD` plus the prompt text; the harness applies `test.patch` after the solver exits. `solution.patch` is not required by the solver; when present, the local reviewer receives it as our reference solution: it stays context only for the fairness review, and the reviewer also compares its non-test code logic with every solver's patch and lists, under "Suggested improvements to our solution", edge cases or logical errors a solver handles correctly that ours does not (no tests, docs, or style). `/checks --config` is separate and configures the Codex solver, reviewer and auditor settings. The `auditor` tool is enabled per project with `/analyze:on`.
 
+The reviewer independently checks each solver's prompt compliance, prioritizing agents that passed both base and new tests. The `Test gaps` section in `fairness_review.md` and `shipd_report.json` identifies incorrect solutions that slipped through, cites the solver and test code responsible, and proposes fair public-behavior tests to catch them. It also examines required coverage even when all solvers appear compliant. These findings are based on read-only analysis of the patches, clean HEAD, and recorded test results.
+
 | Command | Effect |
 |---|---|
 | `/checks` | Open a menu for config or solve |
-| `/checks --solve` | Run isolated Codex CLI solvers and base/new tests, then use a local Codex CLI reviewer to assess test fairness and failed agents |
+| `/checks --solve` | Run isolated Codex CLI solvers and base/new tests, then review test fairness, solver prompt compliance, and test gaps |
 | `/checks --config` | Configure Solver model, Codex solver effort, solver and test timeouts, parallel agent count, the Codex reviewer, and the auditor tool |
 | `/shipd:auth` | Open a browser for first-time Shipd sign-in and save the session |
 | `/shipd:link <url>` | Save the Shipd job link for the current chat session |

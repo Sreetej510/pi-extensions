@@ -1,4 +1,4 @@
-/** Prompt text for the focus reviewers and the `--solve` solver fairness reviewer (the auditor's prompts live in auditor-prompts.ts). */
+/** Prompt text for the focus reviewers and the `--solve` fairness and test-gap reviewer (the auditor's prompts live in auditor-prompts.ts). */
 
 import { REPORT_TOOL_NAME } from "./tools.js";
 import type { ReviewerRole, ReviewerRoleKey, SolverRunResult } from "./types.js";
@@ -123,6 +123,7 @@ export function buildSolverReviewPrompt(
   solverResults: SolverRunResult[],
   testGuidelines: string,
   fairnessRules: string,
+  gapRules: string,
   hasReferenceSolution: boolean,
 ): string {
   const comparison = hasReferenceSolution
@@ -168,10 +169,33 @@ export function buildSolverReviewPrompt(
       "(2) an unfair, defective, or prompt-misaligned test, (3) an execution/setup failure unrelated to task quality, " +
       "or (4) insufficient evidence. A failed test alone does not prove that the test is unfair; cite the relevant " +
       "prompt text, test behavior, diff, and output.",
-    "For the fairness review, the optional reference_solution.patch is context only, not a specification; do not infer " +
+    "For the fairness and test-gap review, the optional reference_solution.patch is context only, not a specification; do not infer " +
       "requirements from it that the prompt does not state. Consider whether the tests' setup, assumptions, fixtures, " +
       "expected values, and base/new separation are discoverable and reasonable for an agent working from clean HEAD " +
       "and the exact prompt.",
+    "",
+    "Test gaps are an equally important part of this review. A fair test suite can still accept an incorrect or " +
+      "incomplete implementation. Prioritize agents whose base and new suites both passed: independently check every " +
+      "prompt requirement against each passing solver's patch and the clean-HEAD source, including unchanged paths. " +
+      "Look for missing features, incomplete branches, hardcoded cases, incorrect output or state, ignored failures, " +
+      "and regressions of required public behavior. Do this even when every agent passes and no unfair tests are found.",
+    "For each concrete defect that escaped the tests, trace a valid input or operation sequence through the solver's " +
+      "code to establish the incorrect result. Inspect the actual base and new test coverage, including fixtures, " +
+      "assertions, skipped tests and test.sh selection, to show why that defect could pass. Verify both suite outcomes " +
+      "using result.json and relevant logs. A successful process or a passing assertion on an unrelated input is " +
+      "insufficient evidence of compliance. Distinguish gaps in the authored suite from solver changes that bypass " +
+      "tests, and distinguish a genuine passing result from missing or inconclusive test execution.",
+    "For each gap, give the affected agent index(es) and suite results, the exact prompt requirement and relevant " +
+      "public contract, the solver file/hunk and concrete input, expected versus received behavior traced from the " +
+      "code, and the test file/assertion or missing scenario responsible for the escape. Propose a focused test with " +
+      "valid setup, public action and expected assertion that would reject the observed faulty implementation and " +
+      "accept any reasonable compliant implementation. Deduplicate gaps shared by multiple solvers. Use failed " +
+      "solvers as additional evidence of independently uncovered behaviors; distinguish those from defects that " +
+      "actually escaped both suites. Do not infer a gap merely from a difference between solvers or the reference.",
+    "If every passing solver appears compliant, still examine the suite requirement by requirement for concrete " +
+      "plausible incomplete implementations it could accept. Clearly distinguish those coverage gaps from observed " +
+      "passing-but-incorrect solutions. Counterexamples and proposed checks are static analyses; never claim they " +
+      "were executed.",
     ...comparison,
     "",
     "Use this test-quality checklist as guidance:",
@@ -180,8 +204,14 @@ export function buildSolverReviewPrompt(
     "Apply these fairness rules:",
     fairnessRules,
     "",
-    "Return a concise Markdown report with: an overall assessment; concrete fairness findings (or say none found); " +
-      "a per-agent outcome table; " +
+    "Apply these test-gap rules as substantive criteria. Use the Markdown report format below for findings:",
+    gapRules,
+    "",
+    "Return a concise Markdown report with: an overall assessment summarizing fairness and whether incorrect solutions " +
+      "passed; a 'Test gaps' section prioritized by observed passing-but-incorrect solutions, followed by other substantiated " +
+      "coverage gaps (or say none found); concrete fairness findings (or say none found); " +
+      "a per-agent outcome table with base/new results and an independent prompt " +
+      "compliance assessment (compliant, incorrect/incomplete, or insufficient evidence); " +
       (hasReferenceSolution
         ? "a 'Suggested improvements to our solution' section with the comparison findings (or say none found); "
         : "") +
