@@ -240,6 +240,7 @@ export function loadAnalyzeGapConfig(): AnalyzeGapConfig {
   return {
     provider: saved?.provider ?? "",
     modelId: saved?.modelId ?? "",
+    synthesisModel: saved?.synthesisModel?.provider && saved.synthesisModel.modelId ? saved.synthesisModel : undefined,
     thinkingLevel: saved?.thinkingLevel,
     concurrency:
       saved && Number.isInteger(saved.concurrency)

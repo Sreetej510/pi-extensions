@@ -110,6 +110,7 @@ export interface AnalyzeGapConfig {
   concurrency: number;
   provider: string;
   modelId: string;
+  synthesisModel?: { provider: string; modelId: string };
   thinkingLevel?: ThinkingLevel;
   timeoutMinutes: number;
 }

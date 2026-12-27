@@ -378,13 +378,18 @@ function registerAnalysisTool(
         throw new Error("Missing required file in project root: agent_prompt.md");
       }
       const config = loadAnalyzeGapConfig();
-      const model = config.provider ? ctx.modelRegistry.find(config.provider, config.modelId) : ctx.model;
-      if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
-        const selected = config.provider ? `${config.provider}/${config.modelId}` : "the current Pi model";
-        throw new Error(
-          `Cannot use ${selected} for analysis. Check Pi credentials or select another model via /checks --config.`,
-        );
+      function resolveModel(selection: { provider: string; modelId: string }, role: string) {
+        const { provider, modelId } = selection;
+        const model = provider ? ctx.modelRegistry.find(provider, modelId) : ctx.model;
+        if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+          const selected = provider ? `${provider}/${modelId}` : "the current Pi model";
+          throw new Error(
+            `Cannot use ${selected} for ${role}. Check Pi credentials or select another model via /checks --config.`,
+          );
+        }
+        return model;
       }
+      const analysisModel = resolveModel(config, "analysis");
       running = true;
       try {
         signal?.throwIfAborted();
@@ -407,6 +412,8 @@ function registerAnalysisTool(
 
         async function review(prompt: string, synthesize = false) {
           stop.throwIfAborted();
+          const model =
+            synthesize && config.synthesisModel ? resolveModel(config.synthesisModel, "synthesis") : analysisModel;
           const resourceLoader = new DefaultResourceLoader({
             agentDir: getAgentDir(),
             cwd: ctx.cwd,

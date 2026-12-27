@@ -92,6 +92,7 @@ type ConfigRowId =
   | "solverreview-timeout"
   | "analyze-enabled"
   | "analyze-model"
+  | "synthesis-model"
   | "analyze-effort"
   | "analyze-concurrency"
   | "analyze-timeout";
@@ -208,6 +209,15 @@ function buildConfigRows(
       section: "Analysis Tools",
       label: "Analysis model",
       value: analysis.provider ? `${analysis.provider}/${analysis.modelId}` : "Current Pi model",
+      kind: "model",
+    },
+    {
+      id: "synthesis-model",
+      section: "Analysis Tools",
+      label: "Synthesis model",
+      value: analysis.synthesisModel
+        ? `${analysis.synthesisModel.provider}/${analysis.synthesisModel.modelId}`
+        : "Use analysis model",
       kind: "model",
     },
     {
@@ -416,30 +426,34 @@ async function runConfigFlow(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
     });
 
     if (!activated) return;
-    if (activated === "analyze-model") {
+    if (activated === "analyze-model" || activated === "synthesis-model") {
       const analysis = loadAnalyzeGapConfig();
-      if (!ctx.scopedModels.length) {
-        ctx.ui.notify("Set Pi’s scoped models via /scoped-models to choose an analysis model.", "info");
+      const synthesis = activated === "synthesis-model";
+      const configured = synthesis ? analysis.synthesisModel : analysis;
+      if (!ctx.scopedModels.length && !(synthesis && analysis.synthesisModel)) {
+        ctx.ui.notify("Choose scoped models via /scoped-models first.", "info");
         continue;
       }
       const options = ctx.scopedModels.map(({ model }) => {
         const ref = `${model.provider}/${model.id}`;
-        const current = analysis.provider === model.provider && analysis.modelId === model.id;
+        const current = configured?.provider === model.provider && configured.modelId === model.id;
         const label = `${model.name} (${ref})${current ? " [current]" : ""}`;
         return { label, model };
       });
-      const choice = await ctx.ui.select(
-        "Select analysis model",
-        options.map(({ label }) => label),
-      );
+      const inherit = "Use analysis model";
+      const choice = await ctx.ui.select(synthesis ? "Select synthesis model" : "Select analysis model", [
+        ...(synthesis ? [inherit] : []),
+        ...options.map(({ label }) => label),
+      ]);
+      if (synthesis && choice === inherit) {
+        saveAnalyzeGapConfig({ ...analysis, synthesisModel: undefined });
+        continue;
+      }
       const selected = options.find(({ label }) => label === choice)?.model;
       if (!selected) continue;
-      saveAnalyzeGapConfig({
-        ...analysis,
-        provider: selected.provider,
-        modelId: selected.id,
-        thinkingLevel: undefined,
-      });
+      const selection = { provider: selected.provider, modelId: selected.id };
+      if (synthesis) saveAnalyzeGapConfig({ ...analysis, synthesisModel: selection });
+      else saveAnalyzeGapConfig({ ...analysis, ...selection, thinkingLevel: undefined });
     }
   }
 }
