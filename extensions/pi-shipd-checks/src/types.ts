@@ -106,15 +106,11 @@ export interface SolverGapConfig {
   solverCount: number;
 }
 
-export interface AuditorConfig {
-  /** Codex CLI model ID used by the `auditor` tool's reviewers. */
+export interface AnalyzeGapConfig {
+  provider: string;
   modelId: string;
-  /** Codex CLI reviewer reasoning effort, passed as `-c model_reasoning_effort=<level>`. */
-  thinkingLevel: CodexReasoningEffort;
-  /** Timeout for each reviewer invocation. */
+  thinkingLevel?: ThinkingLevel;
   timeoutMinutes: number;
-  /** Number of reviewer invocations run at the same time. */
-  concurrency: number;
 }
 
 export interface SolverReviewConfig {
@@ -132,10 +128,33 @@ export interface ChecksConfig {
   solverGap?: SolverGapConfig;
   /** Local Codex CLI settings for the `/checks --solve` fairness reviewer. */
   solverReview?: SolverReviewConfig;
-  /** Local Codex CLI settings for the `auditor` tool. */
-  auditor?: AuditorConfig;
+  analyzeGap?: AnalyzeGapConfig;
   /** Project folders where the agent-callable analysis tools are enabled. */
   enabledProjects?: string[];
+}
+
+export type SolutionAuditCategory =
+  | "missing-requirement"
+  | "regression"
+  | "architecture"
+  | "unsafe-failure"
+  | "inconsistent-path"
+  | "dead-code"
+  | "unrelated-change";
+
+/** A concrete quality problem in the current solution implementation. */
+export interface SolutionAuditFinding {
+  category: SolutionAuditCategory;
+  /** Short behavior, symbol, or concern identifier; avoid requiring a source location. */
+  subject: string;
+  /** What is wrong with the implementation and why it is actionable. */
+  problem: string;
+  /** Prompt, repository, implementation, or regression evidence supporting the finding. */
+  evidence: string;
+  /** The requirement, invariant, or quality property the solution must preserve. */
+  requiredBehavior: string;
+  /** A concrete repair that stays within the prompt and repository conventions. */
+  recommendation: string;
 }
 
 export interface ReviewReport {

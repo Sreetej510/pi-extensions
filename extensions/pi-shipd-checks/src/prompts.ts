@@ -1,4 +1,4 @@
-/** Prompt text for the focus reviewers and the `--solve` fairness and test-gap reviewer (the auditor's prompts live in auditor-prompts.ts). */
+/** Prompt text for the focus reviewers and the `--solve` fairness and test-gap reviewer. */
 
 import { REPORT_TOOL_NAME } from "./tools.js";
 import type { ReviewerRole, ReviewerRoleKey, SolverRunResult } from "./types.js";

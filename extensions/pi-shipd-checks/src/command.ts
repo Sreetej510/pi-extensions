@@ -9,14 +9,13 @@ import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Key, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 import { runSolverReview } from "./agents.js";
 import {
-  AUDITOR_CONCURRENCY_MAX,
-  AUDITOR_CONCURRENCY_MIN,
-  AUDITOR_TIMEOUT_MAX_MINUTES,
-  AUDITOR_TIMEOUT_MIN_MINUTES,
+  ANALYZE_TIMEOUT_MAX_MINUTES,
+  ANALYZE_TIMEOUT_MIN_MINUTES,
   CODEX_MODELS,
   CODEX_REASONING_EFFORTS,
+  getSupportedThinkingLevels,
   isAnalyzeProjectEnabled,
-  loadAuditorConfig,
+  loadAnalyzeGapConfig,
   loadChecksConfig,
   loadSolverGapConfig,
   loadSolverReviewConfig,
@@ -30,7 +29,7 @@ import {
   SOLVER_GAP_TIMEOUT_MIN_MINUTES,
   SOLVER_REVIEW_TIMEOUT_MAX_MINUTES,
   SOLVER_REVIEW_TIMEOUT_MIN_MINUTES,
-  saveAuditorConfig,
+  saveAnalyzeGapConfig,
   saveSolverGapConfig,
   saveSolverReviewConfig,
   setAnalyzeProjectEnabled,
@@ -45,7 +44,7 @@ import { SOLVER_ARTIFACTS_DIRNAME } from "./solvergap.js";
 import { endReview, isReviewInProgress, startReview } from "./state.js";
 import { analyzeToolSettingChanged } from "./tool-sync.js";
 import type {
-  AuditorConfig,
+  AnalyzeGapConfig,
   CodexReasoningEffort,
   CommandOption,
   FargateResourceUsage,
@@ -53,6 +52,7 @@ import type {
   SolverReviewConfig,
   SolverReviewResult,
   SolverRunResult,
+  ThinkingLevel,
 } from "./types.js";
 
 export const CANCEL_SHORTCUT_LABEL = "Ctrl+Shift+X";
@@ -61,7 +61,7 @@ const COMMAND_COMPLETIONS: readonly CommandOption[] = [
   {
     value: "--config",
     label: "--config",
-    description: "Configure Codex solvers and reviewers, and the auditor tool",
+    description: "Configure Codex solvers and reviewers, and analysis tools",
   },
   { value: "--solve", label: "--solve", description: "Run Codex agents on agent_prompt.md" },
 ];
@@ -90,10 +90,9 @@ type ConfigRowId =
   | "solverreview-effort"
   | "solverreview-timeout"
   | "analyze-enabled"
-  | "auditor-model"
-  | "auditor-effort"
-  | "auditor-timeout"
-  | "auditor-concurrency";
+  | "analyze-model"
+  | "analyze-effort"
+  | "analyze-timeout";
 
 interface ConfigRow {
   id: ConfigRowId;
@@ -109,9 +108,10 @@ interface ConfigRow {
 function buildConfigRows(
   ctx: ExtensionCommandContext,
   solverGap: SolverGapConfig,
-  auditor: AuditorConfig = loadAuditorConfig(),
+  analysis: AnalyzeGapConfig = loadAnalyzeGapConfig(),
   solverReview: SolverReviewConfig = loadSolverReviewConfig(),
 ): ConfigRow[] {
+  const model = analysis.provider ? ctx.modelRegistry.find(analysis.provider, analysis.modelId) : ctx.model;
   return [
     {
       id: "solver-model",
@@ -202,42 +202,30 @@ function buildConfigRows(
       values: ["on", "off"],
     },
     {
-      id: "auditor-model",
+      id: "analyze-model",
       section: "Analysis Tools",
-      label: "Auditor model",
-      value: auditor.modelId,
-      kind: "cycle",
-      values: [...CODEX_MODELS],
+      label: "Analysis model",
+      value: analysis.provider ? `${analysis.provider}/${analysis.modelId}` : "Current Pi model",
+      kind: "model",
     },
     {
-      id: "auditor-effort",
+      id: "analyze-effort",
       section: "Analysis Tools",
-      label: "Auditor effort",
-      value: auditor.thinkingLevel,
+      label: "Analysis thinking level",
+      value: analysis.thinkingLevel ?? "current",
       kind: "cycle",
-      values: [...CODEX_REASONING_EFFORTS],
+      values: ["current", ...getSupportedThinkingLevels(model)],
     },
     {
-      id: "auditor-timeout",
+      id: "analyze-timeout",
       section: "Analysis Tools",
-      label: "Timeout per reviewer",
-      value: `${auditor.timeoutMinutes} min`,
+      label: "Analysis timeout",
+      value: `${analysis.timeoutMinutes} min`,
       kind: "cycle",
       values: Array.from(
-        { length: Math.floor((AUDITOR_TIMEOUT_MAX_MINUTES - AUDITOR_TIMEOUT_MIN_MINUTES) / 10) + 1 },
-        (_, i) => AUDITOR_TIMEOUT_MIN_MINUTES + i * 10,
+        { length: Math.floor((ANALYZE_TIMEOUT_MAX_MINUTES - ANALYZE_TIMEOUT_MIN_MINUTES) / 10) + 1 },
+        (_, i) => ANALYZE_TIMEOUT_MIN_MINUTES + i * 10,
       ).map((v) => `${v} min`),
-    },
-    {
-      id: "auditor-concurrency",
-      section: "Analysis Tools",
-      label: "Parallel auditor reviewers",
-      value: String(auditor.concurrency),
-      kind: "cycle",
-      values: Array.from(
-        { length: AUDITOR_CONCURRENCY_MAX - AUDITOR_CONCURRENCY_MIN + 1 },
-        (_, i) => `${AUDITOR_CONCURRENCY_MIN + i}`,
-      ),
     },
   ];
 }
@@ -346,13 +334,12 @@ class ConfigMenuComponent {
         this.onCycleSaved();
         return;
       }
-      if (row.id.startsWith("auditor-")) {
-        const auditor = loadAuditorConfig();
-        if (row.id === "auditor-model") auditor.modelId = nextValue;
-        else if (row.id === "auditor-effort") auditor.thinkingLevel = nextValue as CodexReasoningEffort;
-        else if (row.id === "auditor-timeout") auditor.timeoutMinutes = Number.parseInt(nextValue, 10);
-        else auditor.concurrency = Number.parseInt(nextValue, 10);
-        saveAuditorConfig(auditor);
+      if (row.id === "analyze-effort" || row.id === "analyze-timeout") {
+        const analysis = loadAnalyzeGapConfig();
+        if (row.id === "analyze-effort")
+          analysis.thinkingLevel = nextValue === "current" ? undefined : (nextValue as ThinkingLevel);
+        else analysis.timeoutMinutes = Number.parseInt(nextValue, 10);
+        saveAnalyzeGapConfig(analysis);
         this.refresh();
         this.onCycleSaved();
         return;
@@ -417,8 +404,20 @@ async function runConfigFlow(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
       };
     });
 
-    // every row cycles in place; only exiting the menu ends the loop
     if (!activated) return;
+    if (activated === "analyze-model") {
+      const models = ctx.scopedModels.length ? ctx.scopedModels.map(({ model }) => model) : ctx.modelRegistry.getAll();
+      const names = models.map((model) => `${model.provider}/${model.id}`);
+      const choice = await ctx.ui.select("Select analysis model", ["Current Pi model", ...names]);
+      if (!choice) continue;
+      const model = models[names.indexOf(choice)];
+      saveAnalyzeGapConfig({
+        ...loadAnalyzeGapConfig(),
+        provider: model?.provider ?? "",
+        modelId: model?.id ?? "",
+        thinkingLevel: undefined,
+      });
+    }
   }
 }
 

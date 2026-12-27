@@ -1,5 +1,5 @@
 /**
- * Global config (~/.pi/agent/checks-config.json) for the Codex CLI benchmark, reviewer and auditor settings, and Fargate resources, plus helpers for reading
+ * Global config (~/.pi/agent/checks-config.json) for the Codex CLI benchmark, reviewer and analysis settings, and Fargate resources, plus helpers for reading
  * pi's own settings.json (enabled models, shell path) used by unrelated tools.
  */
 
@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type {
-  AuditorConfig,
+  AnalyzeGapConfig,
   ChecksConfig,
   CodexReasoningEffort,
   FargateConfig,
@@ -35,12 +35,8 @@ export const SOLVER_REVIEW_TIMEOUT_MIN_MINUTES = 10;
 export const SOLVER_REVIEW_TIMEOUT_MAX_MINUTES = 60;
 export const SOLVER_REVIEW_DEFAULT_TIMEOUT_MINUTES = 20;
 
-export const AUDITOR_TIMEOUT_MIN_MINUTES = 10;
-export const AUDITOR_TIMEOUT_MAX_MINUTES = 90;
-export const AUDITOR_DEFAULT_TIMEOUT_MINUTES = 40;
-export const AUDITOR_CONCURRENCY_MIN = 1;
-export const AUDITOR_CONCURRENCY_MAX = 8;
-export const AUDITOR_DEFAULT_CONCURRENCY = 4;
+export const ANALYZE_TIMEOUT_MIN_MINUTES = 10;
+export const ANALYZE_TIMEOUT_MAX_MINUTES = 30;
 
 /** Codex CLI models offered in `/checks --config`; any other saved model ID is passed through unchanged. */
 export const CODEX_MODELS = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"] as const;
@@ -234,30 +230,22 @@ export function saveSolverReviewConfig(solverReview: SolverReviewConfig): void {
   writeFileSync(CONFIG_PATH, JSON.stringify({ ...raw, solverReview }, null, 2), "utf-8");
 }
 
-/** Local Codex CLI settings for the `auditor` tool; a saved `autoReview` block from earlier versions still applies. */
-export function loadAuditorConfig(): AuditorConfig {
-  const config = readRawChecksConfig();
-  const raw = config.auditor ?? config.autoReview;
-  const auditor = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<AuditorConfig>) : {};
-  const timeoutMinutes = Number.isFinite(auditor.timeoutMinutes)
-    ? Math.min(AUDITOR_TIMEOUT_MAX_MINUTES, Math.max(AUDITOR_TIMEOUT_MIN_MINUTES, auditor.timeoutMinutes as number))
-    : AUDITOR_DEFAULT_TIMEOUT_MINUTES;
-  const concurrency = Number.isInteger(auditor.concurrency)
-    ? Math.min(AUDITOR_CONCURRENCY_MAX, Math.max(AUDITOR_CONCURRENCY_MIN, auditor.concurrency as number))
-    : AUDITOR_DEFAULT_CONCURRENCY;
+export function loadAnalyzeGapConfig(): AnalyzeGapConfig {
+  const saved = loadChecksConfig().analyzeGap;
+  const timeoutMinutes =
+    saved && Number.isFinite(saved.timeoutMinutes)
+      ? Math.min(ANALYZE_TIMEOUT_MAX_MINUTES, Math.max(ANALYZE_TIMEOUT_MIN_MINUTES, saved.timeoutMinutes))
+      : 15;
   return {
-    modelId: codexModel(auditor.modelId, CODEX_REVIEWER_DEFAULT_MODEL),
-    thinkingLevel: codexEffort(auditor.thinkingLevel, "high"),
+    provider: saved?.provider ?? "",
+    modelId: saved?.modelId ?? "",
+    thinkingLevel: saved?.thinkingLevel,
     timeoutMinutes,
-    concurrency,
   };
 }
 
-export function saveAuditorConfig(auditor: AuditorConfig): void {
-  const { autoReview: _legacy, ...raw } = readRawChecksConfig();
-  const dir = dirname(CONFIG_PATH);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(CONFIG_PATH, JSON.stringify({ ...raw, auditor }, null, 2), "utf-8");
+export function saveAnalyzeGapConfig(analyzeGap: AnalyzeGapConfig): void {
+  saveChecksConfig({ ...loadChecksConfig(), analyzeGap });
 }
 
 /** Read the existing checks config without requiring model settings to be configured yet. */

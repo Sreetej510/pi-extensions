@@ -4,7 +4,7 @@ import { runCodex } from "./codex-cli.js";
 import { buildSolverReviewPrompt } from "./prompts.js";
 import type { SolverReviewConfig, SolverReviewResult, SolverRunResult } from "./types.js";
 
-/** Reviews benchmark fairness and test gaps as one read-only local Codex CLI session, like the auditor reviewers. */
+/** Reviews benchmark fairness and test gaps as one read-only local Codex CLI session. */
 export async function runSolverReview(opts: {
   tempDir: string;
   config: SolverReviewConfig;

@@ -1,4 +1,4 @@
-/** Read-only local Codex CLI sessions, shared by the auditor tool and the `--solve` fairness reviewer. */
+/** Read-only local Codex CLI sessions, for the `--solve` fairness reviewer. */
 
 import { type ChildProcess, spawn } from "node:child_process";
 import type { CodexReasoningEffort, TokenUsage } from "./types.js";

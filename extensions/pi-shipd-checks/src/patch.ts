@@ -1,4 +1,4 @@
-/** Unified-diff helpers shared by the solve reviewer workspace and the auditor reviewers. */
+/** Unified-diff helpers for the solve reviewer workspace. */
 
 export interface PatchFile {
   path: string;

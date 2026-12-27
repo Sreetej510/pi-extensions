@@ -1,8 +1,7 @@
 /**
  * Shipd Checks Extension for pi
  *
- * The agent-callable `auditor` (a local Codex CLI replica of the hosted Auto Review: unfair tests, test gaps,
- * solution gaps and improvements), Shipd quality checks, and a Codex CLI benchmark runner for
+ * The agent-callable gap-finder and solution-precheck tools, Shipd quality checks, and a Codex CLI benchmark runner for
  * tasks described by `agent_prompt.md`.
  *
  * Benchmark flow:
@@ -17,7 +16,7 @@
  *   /shipd:auth             open a browser for first-time Shipd sign-in
  *   /shipd:link <url>       save the Shipd job link for this chat session
  *   /checks                 open a menu for config or solve
- *   /checks --config        configure Codex solver, reviewer and auditor settings
+ *   /checks --config        configure Codex solver, reviewer and analysis settings
  *   /checks --solve         run Codex solvers, base/new tests, and a fairness review
  * Shortcut: Ctrl+Shift+X cancels an in-progress /checks run.
  *
@@ -25,9 +24,8 @@
  *   index.ts     extension entry point (this file) — renderer, shortcut, command registration
  *   command.ts   /checks command: argument parsing, settings, and run orchestration
  *   agents.ts    the --solve fairness reviewer (one Codex CLI session)
- *   analyze.ts   the agent-callable auditor tool
- *   auditor*.ts  the auditor's engine: Codex CLI reviewers, synthesis, grouping, report; prompts and calibration data
- *   codex-cli.ts   read-only local Codex CLI runner shared by the auditor and the --solve reviewer
+ *   analyze.ts   gap-finder and solution-precheck read-only Pi sessions
+ *   codex-cli.ts   read-only local Codex CLI runner for the --solve reviewer
  *   codex-auth.ts  pre-run check and forced refresh of the local Codex login used by Fargate solvers
  *   prompts.ts   task and reviewer prompt text
  *   fargate-runner.ts/worker.ts remote Codex solver/test execution and report transport
@@ -60,18 +58,18 @@ const CANCEL_SHORTCUT = Key.ctrlShift("x");
 
 export default function shipdChecksExtension(pi: ExtensionAPI) {
   pi.registerCommand("analyze:on", {
-    description: "Enable the auditor tool for this project folder",
+    description: "Enable gap-finder and solution-precheck for this project folder",
     handler: async (_args, ctx) => {
       setAnalyzeEnabled(pi, ctx.cwd, true);
-      ctx.ui.notify("Auditor tool ON in this project", "info");
+      ctx.ui.notify("Analysis tools ON in this project", "info");
     },
   });
 
   pi.registerCommand("analyze:off", {
-    description: "Disable the auditor tool for this project folder",
+    description: "Disable gap-finder and solution-precheck for this project folder",
     handler: async (_args, ctx) => {
       setAnalyzeEnabled(pi, ctx.cwd, false);
-      ctx.ui.notify("Auditor tool OFF in this project", "info");
+      ctx.ui.notify("Analysis tools OFF in this project", "info");
     },
   });
 
@@ -159,7 +157,7 @@ export default function shipdChecksExtension(pi: ExtensionAPI) {
   registerChecksCommand(pi);
 }
 
-/** Keeps the auditor tool visible only while enabled (like HPC tools). */
+/** Keeps analysis tools visible only while enabled (like HPC tools). */
 function registerAnalysisToolsSync(pi: ExtensionAPI) {
   pi.on("session_start", (event, ctx) => {
     // New, resume, reload, fork — load the persisted setting for this session.

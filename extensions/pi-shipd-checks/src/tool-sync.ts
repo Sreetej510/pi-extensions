@@ -1,18 +1,17 @@
 /** Keeps the analysis tools active only when enabled for the project. */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { AUDITOR_TOOL_NAME, registerAnalysisTools } from "./analyze.js";
+import { GAP_FINDER_TOOL_NAME, registerAnalysisTools, SOLUTION_PRECHECK_TOOL_NAME } from "./analyze.js";
 import { isAnalyzeProjectEnabled, setAnalyzeProjectEnabled } from "./config.js";
 import { QUALITY_CHECK_TOOL_NAME } from "./submit.js";
 
-const ANALYSIS_TOOL_NAMES = [AUDITOR_TOOL_NAME] as const;
-/** Retired tools (gap-finder, solution-precheck, the prompt humanizer) and older names, removed from restored sessions. */
+const ANALYSIS_TOOL_NAMES = [GAP_FINDER_TOOL_NAME, SOLUTION_PRECHECK_TOOL_NAME] as const;
+/** Retired tools and older names, removed from restored sessions. */
 const LEGACY_TOOL_NAMES = [
   "analyze_task_tests",
   "analyze_test_gaps",
   "submit_shipd",
-  "gap-finder",
-  "solution-precheck",
+  "auditor",
   "humanize-agent-prompt",
 ] as const;
 
