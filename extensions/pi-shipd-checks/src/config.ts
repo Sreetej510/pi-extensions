@@ -36,7 +36,8 @@ export const SOLVER_REVIEW_TIMEOUT_MAX_MINUTES = 60;
 export const SOLVER_REVIEW_DEFAULT_TIMEOUT_MINUTES = 20;
 
 export const ANALYZE_TIMEOUT_MIN_MINUTES = 10;
-export const ANALYZE_TIMEOUT_MAX_MINUTES = 30;
+export const ANALYZE_TIMEOUT_MAX_MINUTES = 60;
+export const ANALYZE_MAX_CONCURRENCY = 8;
 
 /** Codex CLI models offered in `/checks --config`; any other saved model ID is passed through unchanged. */
 export const CODEX_MODELS = ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"] as const;
@@ -240,6 +241,10 @@ export function loadAnalyzeGapConfig(): AnalyzeGapConfig {
     provider: saved?.provider ?? "",
     modelId: saved?.modelId ?? "",
     thinkingLevel: saved?.thinkingLevel,
+    concurrency:
+      saved && Number.isInteger(saved.concurrency)
+        ? Math.max(1, Math.min(ANALYZE_MAX_CONCURRENCY, saved.concurrency))
+        : 4,
     timeoutMinutes,
   };
 }

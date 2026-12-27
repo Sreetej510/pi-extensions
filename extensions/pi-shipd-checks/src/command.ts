@@ -9,6 +9,7 @@ import { getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, Key, matchesKey, Spacer, Text } from "@earendil-works/pi-tui";
 import { runSolverReview } from "./agents.js";
 import {
+  ANALYZE_MAX_CONCURRENCY,
   ANALYZE_TIMEOUT_MAX_MINUTES,
   ANALYZE_TIMEOUT_MIN_MINUTES,
   CODEX_MODELS,
@@ -92,6 +93,7 @@ type ConfigRowId =
   | "analyze-enabled"
   | "analyze-model"
   | "analyze-effort"
+  | "analyze-concurrency"
   | "analyze-timeout";
 
 interface ConfigRow {
@@ -227,6 +229,14 @@ function buildConfigRows(
         (_, i) => ANALYZE_TIMEOUT_MIN_MINUTES + i * 10,
       ).map((v) => `${v} min`),
     },
+    {
+      id: "analyze-concurrency",
+      section: "Analysis Tools",
+      label: "Parallel analysis workers",
+      value: String(analysis.concurrency),
+      kind: "cycle",
+      values: Array.from({ length: ANALYZE_MAX_CONCURRENCY }, (_, i) => String(i + 1)),
+    },
   ];
 }
 
@@ -334,10 +344,11 @@ class ConfigMenuComponent {
         this.onCycleSaved();
         return;
       }
-      if (row.id === "analyze-effort" || row.id === "analyze-timeout") {
+      if (row.id === "analyze-effort" || row.id === "analyze-timeout" || row.id === "analyze-concurrency") {
         const analysis = loadAnalyzeGapConfig();
         if (row.id === "analyze-effort")
           analysis.thinkingLevel = nextValue === "current" ? undefined : (nextValue as ThinkingLevel);
+        else if (row.id === "analyze-concurrency") analysis.concurrency = Number(nextValue);
         else analysis.timeoutMinutes = Number.parseInt(nextValue, 10);
         saveAnalyzeGapConfig(analysis);
         this.refresh();

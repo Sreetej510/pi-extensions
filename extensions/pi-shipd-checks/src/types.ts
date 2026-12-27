@@ -107,6 +107,7 @@ export interface SolverGapConfig {
 }
 
 export interface AnalyzeGapConfig {
+  concurrency: number;
   provider: string;
   modelId: string;
   thinkingLevel?: ThinkingLevel;
