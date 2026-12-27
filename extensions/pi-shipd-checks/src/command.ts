@@ -216,6 +216,14 @@ function buildConfigRows(
       kind: "model",
     },
     {
+      id: "analyze-effort",
+      section: "Analysis Tools",
+      label: "Analysis thinking level",
+      value: analysis.thinkingLevel ?? "current",
+      kind: "cycle",
+      values: ["current", ...getSupportedThinkingLevels(model)],
+    },
+    {
       id: "synthesis-model",
       section: "Analysis Tools",
       label: "Synthesis model",
@@ -223,14 +231,6 @@ function buildConfigRows(
         ? `${analysis.synthesisModel.provider}/${analysis.synthesisModel.modelId}`
         : "Use analysis model",
       kind: "model",
-    },
-    {
-      id: "analyze-effort",
-      section: "Analysis Tools",
-      label: "Analysis thinking level",
-      value: analysis.thinkingLevel ?? "current",
-      kind: "cycle",
-      values: ["current", ...getSupportedThinkingLevels(model)],
     },
     {
       id: "synthesis-effort",
