@@ -417,15 +417,27 @@ async function runConfigFlow(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
 
     if (!activated) return;
     if (activated === "analyze-model") {
-      const models = ctx.scopedModels.length ? ctx.scopedModels.map(({ model }) => model) : ctx.modelRegistry.getAll();
-      const names = models.map((model) => `${model.provider}/${model.id}`);
-      const choice = await ctx.ui.select("Select analysis model", ["Current Pi model", ...names]);
-      if (!choice) continue;
-      const model = models[names.indexOf(choice)];
+      const analysis = loadAnalyzeGapConfig();
+      if (!ctx.scopedModels.length) {
+        ctx.ui.notify("Set Pi’s scoped models via /scoped-models to choose an analysis model.", "info");
+        continue;
+      }
+      const options = ctx.scopedModels.map(({ model }) => {
+        const ref = `${model.provider}/${model.id}`;
+        const current = analysis.provider === model.provider && analysis.modelId === model.id;
+        const label = `${model.name} (${ref})${current ? " [current]" : ""}`;
+        return { label, model };
+      });
+      const choice = await ctx.ui.select(
+        "Select analysis model",
+        options.map(({ label }) => label),
+      );
+      const selected = options.find(({ label }) => label === choice)?.model;
+      if (!selected) continue;
       saveAnalyzeGapConfig({
-        ...loadAnalyzeGapConfig(),
-        provider: model?.provider ?? "",
-        modelId: model?.id ?? "",
+        ...analysis,
+        provider: selected.provider,
+        modelId: selected.id,
         thinkingLevel: undefined,
       });
     }

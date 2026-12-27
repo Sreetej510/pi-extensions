@@ -154,8 +154,6 @@ export interface SolutionAuditFinding {
   evidence: string;
   /** The requirement, invariant, or quality property the solution must preserve. */
   requiredBehavior: string;
-  /** A concrete repair that stays within the prompt and repository conventions. */
-  recommendation: string;
 }
 
 export interface ReviewReport {

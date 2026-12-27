@@ -16,8 +16,10 @@ For `/checks --solve`:
 
 The two analysis tools take no parameters. Each splits `agent_prompt.md` at blank lines and assigns consecutive whole paragraphs to parallel read-only Pi sessions. Wrapped lines, uninterrupted lists and fenced code blocks stay together. Each worker reviews its group against the full prompt and working tree. When a parallel review produces candidates, a final session verifies the evidence and merges duplicates. Run one review at a time.
 
-- `gap-finder` checks each requirement for missing behavioral tests and validates fairness. It returns descriptions and justifications in `details.testGaps`.
-- `solution-precheck` reviews changed files and their Git diff for missing requirements, regressions, unsafe failures, inconsistent paths, architecture issues, dead code and unrelated changes. It returns evidence and repair suggestions in `details.solutionAuditFindings`.
+- `gap-finder` reports missing behavioral coverage in `details.testGaps`.
+- `solution-precheck` reports defects in the changed implementation in `details.solutionAuditFindings`.
+
+Both tools show only the final finding count in Pi’s tool result, even when expanded. The calling agent receives concise bullets and the same findings as an array of strings in the details field. Pi keeps the review evidence in memory and writes no analysis report.
 
 `quality-check` consumes Shipd tokens. Run one invocation per challenge at a time.
 
@@ -44,7 +46,7 @@ The reviewer independently checks each solver's prompt compliance, prioritizing 
 `/checks --config` opens the row-based settings menu with two sections:
 
 - **Solver**: Solver model (`gpt-6-luna`, `gpt-6.2-sol`, or `gpt-6.3-astra`; default `gpt-6.2-sol`), solver effort (`low`, `medium`, `high`, `xhigh`, or `max`), one-shot timeout (10–90 minutes), test timeout per suite (5–60 minutes; default 15; the base and new test runs after each solver each get this limit), parallel agent count, and the Codex reviewer model (default `gpt-6.3-astra`), effort (default `high`), and timeout (10–60 minutes; default 20), stored under `solverReview` in `checks-config.json`. Solver effort defaults to `low` when unset and is passed to Codex as `-c model_reasoning_effort=<level>`. Any other Codex model ID saved in `checks-config.json` is passed through unchanged; Claude aliases saved by earlier versions map to `gpt-6-luna` (`haiku`), `gpt-6.2-sol` (`sonnet`) and `gpt-6.3-astra` (`opus`). Diffs, agent output, `agent_steps.jsonl` traces, base/new logs, and the local reviewer assessment are saved under `.pi/shipd-checks/<runId>/` and summarized in `shipd_report.json`.
-- **Analysis Tools** enable both reviews per project. They share a Pi model, thinking level, per-session timeout (10–60 minutes, default 15) and parallel worker limit (1–8, default 4). The current Pi model and thinking level apply by default.
+- **Analysis Tools** enable both reviews per project. The model picker lists only Pi’s scoped models. Workers and synthesis use the same selection, defaulting to the current Pi model and thinking level. The per-session timeout is 10–60 minutes (default 15) and the parallel worker limit is 1–8 (default 4).
 
 For each Codex solver, `shipd_report.json` records the CLI-reported input/cached-input/output/reasoning token totals, the final and peak request-context token counts, the model context-window size and utilization, and the model-request count. Context sizes come from the `token_count` events in the solver's Codex session rollout (each request's input tokens, cached tokens included), which is written to the solver's private `CODEX_HOME` and deleted with it. `totalTokens` subtracts reasoning tokens from raw input-plus-output, and the raw total is recorded alongside it. The local Codex reviewer records the CLI-reported usage. Per-agent, reviewer, and aggregate usage appears once under `solverTokenUsage`; `solverRunSummary` contains outcomes, aggregate test counts, and per-suite JUnit counts, while `solverReview` contains the assessment and reviewer model settings.
 

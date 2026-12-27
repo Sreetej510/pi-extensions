@@ -282,22 +282,6 @@ export function setAnalyzeProjectEnabled(cwd: string, enabled: boolean): void {
   saveChecksConfig({ ...loadChecksConfig(), enabledProjects: [...projects] });
 }
 
-export function loadEnabledModelRefs(): string[] {
-  try {
-    if (!existsSync(SETTINGS_PATH)) return [];
-    const settings = JSON.parse(readFileSync(SETTINGS_PATH, "utf-8")) as { enabledModels?: string[] };
-    return settings.enabledModels ?? [];
-  } catch {
-    return [];
-  }
-}
-
-export function splitProviderModel(ref: string): { provider: string; modelId: string } | null {
-  const idx = ref.indexOf("/");
-  if (idx <= 0 || idx === ref.length - 1) return null;
-  return { provider: ref.slice(0, idx), modelId: ref.slice(idx + 1) };
-}
-
 function getAgentSettings(): { shellPath?: string } {
   try {
     if (existsSync(SETTINGS_PATH)) {

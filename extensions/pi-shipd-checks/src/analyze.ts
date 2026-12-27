@@ -8,6 +8,7 @@ import {
   SessionManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { planAnalysis } from "./analysis-plan.js";
 import { isAnalyzeProjectEnabled, loadAnalyzeGapConfig } from "./config.js";
@@ -21,7 +22,9 @@ const GAP_FINDER_REPORT_TOOL_NAME = "submit_test_gaps";
 const gapFinderToolParams = Type.Object({
   gaps: Type.Array(
     Type.Object({
-      description: Type.String({ description: "A fair, publicly observable missing behavioral test." }),
+      description: Type.String({
+        description: "One short sentence naming the public behavior the tests miss. Omit test design.",
+      }),
       justification: Type.String({
         description:
           "Why the gap is grounded in agent_prompt.md or the repository and why a plausible incorrect implementation " +
@@ -144,16 +147,6 @@ function buildSentenceGapFinderPrompt(
   return parts.join("\n");
 }
 
-function buildGapFinderResultText(testGaps: TestGapFinal[]): string {
-  if (testGaps.length === 0) return "Gap finder complete: no confirmed behavioral test gaps were found.";
-  const lines = testGaps.map((gap, i) => `${i + 1}. ${gap.description}\n   Justification: ${gap.justification}`);
-  return [
-    "Below are behavioral test gaps found by the gap-finder agent. Validate each against the prompt and repository before implementing a test.",
-    "",
-    ...lines,
-  ].join("\n");
-}
-
 export const SOLUTION_PRECHECK_TOOL_NAME = "solution-precheck";
 const SOLUTION_AUDIT_TOOL_NAME = "submit_solution_audit_findings";
 
@@ -247,8 +240,7 @@ function buildSolutionAuditPrompt(
     solutionRules,
     "",
     "For every retained finding provide its category, short subject identifier, concrete problem, evidence from the " +
-      "inspected code/analogues and prompt, required behavior or quality property to preserve, and a focused repair " +
-      "recommendation. Do not prescribe a private name or one equivalent implementation when alternatives remain valid.",
+      "inspected code/analogues and prompt, and required behavior or quality property. Omit repair instructions.",
     `When you are done, call the \`${SOLUTION_AUDIT_TOOL_NAME}\` tool exactly once with the complete candidate list. ` +
       "That tool call is your only way to report a result.",
   ];
@@ -274,16 +266,13 @@ const solutionAuditFindingParams = Type.Object({
     description: "A short behavior, symbol, or concern identifier; do not require a source line or file location.",
   }),
   problem: Type.String({
-    description: "What is wrong with the implementation and why it is actionable.",
+    description: "One short sentence stating the concrete defect and its impact. Omit repair steps.",
   }),
   evidence: Type.String({
     description: "The prompt, repository, implementation, or regression evidence supporting the finding.",
   }),
   requiredBehavior: Type.String({
     description: "The requirement, invariant, or solution-quality property that must be preserved.",
-  }),
-  recommendation: Type.String({
-    description: "A concrete repair that stays within the prompt and repository conventions.",
   }),
 });
 
@@ -316,20 +305,27 @@ function createSolutionAuditTool(capture: {
     },
   };
 }
-function buildSolutionAuditResultText(findings: SolutionAuditFinding[]): string {
-  if (findings.length === 0) return "Solution precheck complete: no actionable solution-quality findings were found.";
-  const lines = findings.map(
-    (finding, i) =>
-      `${i + 1}. [${finding.category}] ${finding.subject}: ${finding.problem}\n` +
-      `   Evidence: ${finding.evidence}\n` +
-      `   Required behavior: ${finding.requiredBehavior}\n` +
-      `   Recommendation: ${finding.recommendation}`,
-  );
-  return [
-    "Below are suggestions from the solution-precheck agent, not instructions. Decide whether each finding is valid under the prompt and repository, and implement only the repairs you judge appropriate.",
-    "",
-    ...lines,
-  ].join("\n");
+
+const summaryParams = Type.Object({
+  issues: Type.Array(
+    Type.String({
+      minLength: 1,
+      description: "One short sentence identifying the affected behavior and what is missing or wrong.",
+    }),
+  ),
+});
+
+function createSummaryTool(capture: { issues?: string[] }): ToolDefinition<typeof summaryParams> {
+  return {
+    name: "submit_verified_findings",
+    label: "Submit Verified Findings",
+    description: "Submit distinct verified issues in priority order. Use an empty list if none survive verification.",
+    parameters: summaryParams,
+    async execute(_id, { issues }) {
+      capture.issues = issues;
+      return { content: [{ type: "text", text: "Findings received." }], details: undefined };
+    },
+  };
 }
 
 let running = false;
@@ -344,9 +340,23 @@ function registerAnalysisTool(
   name: typeof GAP_FINDER_TOOL_NAME | typeof SOLUTION_PRECHECK_TOOL_NAME,
 ) {
   const isGapFinder = name === GAP_FINDER_TOOL_NAME;
+  const label = isGapFinder ? "Gap Finder" : "Solution Precheck";
   pi.registerTool({
     name,
-    label: isGapFinder ? "Gap Finder" : "Solution Precheck",
+    label,
+    renderCall(_args, theme) {
+      return new Text(theme.fg("toolTitle", theme.bold(label)), 0, 0);
+    },
+    renderResult(result, options, theme, context) {
+      if (options.isPartial || context.isError) {
+        const text = result.content.find((part) => part.type === "text")?.text ?? "";
+        return new Text(theme.fg(context.isError ? "error" : "muted", text), 0, 0);
+      }
+      const details = result.details as { testGaps?: string[]; solutionAuditFindings?: string[] } | undefined;
+      const count = (isGapFinder ? details?.testGaps : details?.solutionAuditFindings)?.length;
+      const summary = count === undefined ? "Review complete" : `${count} finding${count === 1 ? "" : "s"}`;
+      return new Text(theme.fg("toolOutput", summary), 0, 0);
+    },
     description: isGapFinder
       ? "Use only when explicitly asked to find behavioral test-coverage gaps. Read-only Pi workers review assigned paragraphs of agent_prompt.md and validate each gap against the repository."
       : "Use only when explicitly asked for a solution precheck or solution audit. Review the changed implementation for contract gaps, regressions, failure safety, architecture, dead code and unrelated changes with read-only Pi workers.",
@@ -354,11 +364,11 @@ function registerAnalysisTool(
     promptGuidelines: isGapFinder
       ? [
           "Call gap-finder only for explicit behavioral test-gap requests. Run one invocation at a time.",
-          "Read details.testGaps and validate each finding before changing tests.",
+          "Validate each reported gap before changing tests.",
         ]
       : [
           "Call solution-precheck only for an explicit solution audit. Run one invocation at a time.",
-          "Read details.solutionAuditFindings and verify the evidence before making changes.",
+          "Verify each reported defect before making changes.",
         ],
     parameters: Type.Object({}),
     async execute(_id, _params, signal, onUpdate, ctx) {
@@ -369,7 +379,12 @@ function registerAnalysisTool(
       }
       const config = loadAnalyzeGapConfig();
       const model = config.provider ? ctx.modelRegistry.find(config.provider, config.modelId) : ctx.model;
-      if (!model) throw new Error("Select an available analysis model via /checks --config.");
+      if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) {
+        const selected = config.provider ? `${config.provider}/${config.modelId}` : "the current Pi model";
+        throw new Error(
+          `Cannot use ${selected} for analysis. Check Pi credentials or select another model via /checks --config.`,
+        );
+      }
       running = true;
       try {
         signal?.throwIfAborted();
@@ -390,7 +405,7 @@ function registerAnalysisTool(
         const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
         const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });
 
-        async function review(prompt: string) {
+        async function review(prompt: string, synthesize = false) {
           stop.throwIfAborted();
           const resourceLoader = new DefaultResourceLoader({
             agentDir: getAgentDir(),
@@ -403,8 +418,12 @@ function registerAnalysisTool(
           });
           await resourceLoader.reload();
           stop.throwIfAborted();
-          const capture: { gaps?: TestGapFinal[]; findings?: SolutionAuditFinding[] } = {};
-          const reportTool = isGapFinder ? createGapFinderTool(capture) : createSolutionAuditTool(capture);
+          const capture: { gaps?: TestGapFinal[]; findings?: SolutionAuditFinding[]; issues?: string[] } = {};
+          const reportTool = synthesize
+            ? createSummaryTool(capture)
+            : isGapFinder
+              ? createGapFinderTool(capture)
+              : createSolutionAuditTool(capture);
           const { session } = await createAgentSession({
             cwd: ctx.cwd,
             model,
@@ -422,7 +441,7 @@ function registerAnalysisTool(
             deadline.throwIfAborted();
             await session.prompt(prompt);
             deadline.throwIfAborted();
-            if (isGapFinder ? !capture.gaps : !capture.findings) {
+            if (!capture.issues && !capture.gaps && !capture.findings) {
               throw new Error(`A ${name} worker ended without submitting results.`);
             }
             return capture;
@@ -450,9 +469,11 @@ function registerAnalysisTool(
         const gaps = results.flatMap((result) => result.gaps ?? []);
         const findings = results.flatMap((result) => result.findings ?? []);
         const candidates = isGapFinder ? gaps : findings;
-        let final = { gaps, findings };
+        let issues = isGapFinder
+          ? gaps.map((gap) => gap.description)
+          : findings.map((finding) => `${finding.subject}: ${finding.problem}`);
         if (groups.length > 1 && candidates.length) {
-          progress(`Verifying and merging ${candidates.length} candidate findings...`);
+          progress("Verifying and merging findings...");
           const synthesis = await review(
             [
               "Independently verify the candidate findings below against the full agent_prompt.md and relevant repository files.",
@@ -460,26 +481,30 @@ function registerAnalysisTool(
               "Drop unsupported findings. Merge duplicates across prompt parts and retain distinct issues with concrete evidence.",
               isGapFinder
                 ? "Check the entire relevant test suite for existing coverage. Retain only fair public behavior gaps with a plausible false pass."
-                : "Check the changed implementation and relevant public contracts. Retain only actionable defects with a concrete impact and repair.",
+                : "Check the changed implementation and relevant public contracts. Retain only confirmed defects with a concrete impact.",
               rules,
               fairness,
               isGapFinder ? codeFileGuidance(codeFiles) : solutionAuditCodeFileGuidance(codeFiles),
               isGapFinder ? rubric : changedCodeDiffGuidance(changedCodeDiff),
-              `Submit the complete verified list, including an empty list if necessary, using ${isGapFinder ? GAP_FINDER_REPORT_TOOL_NAME : SOLUTION_AUDIT_TOOL_NAME} exactly once.`,
+              "Return a concise list in priority order. Write one short sentence per issue identifying the affected behavior and what is missing or wrong.",
+              "Omit fixes, test designs, implementation steps, justifications and introductory text. Keep the supporting evidence internal.",
+              "Call submit_verified_findings exactly once with the verified list, which may be empty.",
               JSON.stringify(candidates),
             ].join("\n"),
+            true,
           );
-          final = { gaps: synthesis.gaps ?? [], findings: synthesis.findings ?? [] };
+          issues = synthesis.issues ?? [];
         }
-        return isGapFinder
-          ? {
-              content: [{ type: "text", text: buildGapFinderResultText(final.gaps) }],
-              details: { testGaps: final.gaps },
-            }
-          : {
-              content: [{ type: "text", text: buildSolutionAuditResultText(final.findings) }],
-              details: { solutionAuditFindings: final.findings },
-            };
+        const list = [...new Set(issues.map((issue) => issue.replace(/\s+/g, " ").trim()).filter(Boolean))];
+        const text = list.length
+          ? list.map((issue) => `- ${issue}`).join("\n")
+          : isGapFinder
+            ? "No confirmed test gaps."
+            : "No confirmed solution defects.";
+        return {
+          content: [{ type: "text", text }],
+          details: isGapFinder ? { testGaps: list } : { solutionAuditFindings: list },
+        };
       } finally {
         running = false;
       }
