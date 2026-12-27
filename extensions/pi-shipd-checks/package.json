@@ -1,6 +1,6 @@
 {
   "name": "@sreetej510/pi-shipd-checks",
-  "version": "0.15.12",
+  "version": "0.16.0",
   "description": "Pi extension for Shipd checks, read-only test gap and solution reviews, and a Fargate-backed Codex CLI solver benchmark.",
   "type": "module",
   "license": "MIT",
