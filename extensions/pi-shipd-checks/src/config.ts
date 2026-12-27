@@ -242,6 +242,7 @@ export function loadAnalyzeGapConfig(): AnalyzeGapConfig {
     modelId: saved?.modelId ?? "",
     synthesisModel: saved?.synthesisModel?.provider && saved.synthesisModel.modelId ? saved.synthesisModel : undefined,
     thinkingLevel: saved?.thinkingLevel,
+    synthesisThinkingLevel: saved?.synthesisThinkingLevel,
     concurrency:
       saved && Number.isInteger(saved.concurrency)
         ? Math.max(1, Math.min(ANALYZE_MAX_CONCURRENCY, saved.concurrency))

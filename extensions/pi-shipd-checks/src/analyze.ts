@@ -434,7 +434,8 @@ function registerAnalysisTool(
           const { session } = await createAgentSession({
             cwd: ctx.cwd,
             model,
-            thinkingLevel: config.thinkingLevel ?? ctx.thinkingLevel,
+            thinkingLevel:
+              (synthesize ? config.synthesisThinkingLevel : undefined) ?? config.thinkingLevel ?? ctx.thinkingLevel,
             tools: ["read", "grep", "find", "ls", reportTool.name],
             excludeTools: ["mcp__*"],
             customTools: [reportTool],

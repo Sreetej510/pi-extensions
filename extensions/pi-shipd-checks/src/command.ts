@@ -94,6 +94,7 @@ type ConfigRowId =
   | "analyze-model"
   | "synthesis-model"
   | "analyze-effort"
+  | "synthesis-effort"
   | "analyze-concurrency"
   | "analyze-timeout";
 
@@ -115,6 +116,9 @@ function buildConfigRows(
   solverReview: SolverReviewConfig = loadSolverReviewConfig(),
 ): ConfigRow[] {
   const model = analysis.provider ? ctx.modelRegistry.find(analysis.provider, analysis.modelId) : ctx.model;
+  const synthesisModel = analysis.synthesisModel
+    ? ctx.modelRegistry.find(analysis.synthesisModel.provider, analysis.synthesisModel.modelId)
+    : model;
   return [
     {
       id: "solver-model",
@@ -227,6 +231,14 @@ function buildConfigRows(
       value: analysis.thinkingLevel ?? "current",
       kind: "cycle",
       values: ["current", ...getSupportedThinkingLevels(model)],
+    },
+    {
+      id: "synthesis-effort",
+      section: "Analysis Tools",
+      label: "Synthesis thinking level",
+      value: analysis.synthesisThinkingLevel ?? "Use analysis level",
+      kind: "cycle",
+      values: ["Use analysis level", ...getSupportedThinkingLevels(synthesisModel)],
     },
     {
       id: "analyze-timeout",
@@ -354,10 +366,13 @@ class ConfigMenuComponent {
         this.onCycleSaved();
         return;
       }
-      if (row.id === "analyze-effort" || row.id === "analyze-timeout" || row.id === "analyze-concurrency") {
+      if (row.section === "Analysis Tools" && row.id !== "analyze-enabled") {
         const analysis = loadAnalyzeGapConfig();
         if (row.id === "analyze-effort")
           analysis.thinkingLevel = nextValue === "current" ? undefined : (nextValue as ThinkingLevel);
+        else if (row.id === "synthesis-effort")
+          analysis.synthesisThinkingLevel =
+            nextValue === "Use analysis level" ? undefined : (nextValue as ThinkingLevel);
         else if (row.id === "analyze-concurrency") analysis.concurrency = Number(nextValue);
         else analysis.timeoutMinutes = Number.parseInt(nextValue, 10);
         saveAnalyzeGapConfig(analysis);
@@ -445,15 +460,23 @@ async function runConfigFlow(pi: ExtensionAPI, ctx: ExtensionCommandContext) {
         ...(synthesis ? [inherit] : []),
         ...options.map(({ label }) => label),
       ]);
-      if (synthesis && choice === inherit) {
-        saveAnalyzeGapConfig({ ...analysis, synthesisModel: undefined });
-        continue;
-      }
       const selected = options.find(({ label }) => label === choice)?.model;
-      if (!selected) continue;
-      const selection = { provider: selected.provider, modelId: selected.id };
-      if (synthesis) saveAnalyzeGapConfig({ ...analysis, synthesisModel: selection });
-      else saveAnalyzeGapConfig({ ...analysis, ...selection, thinkingLevel: undefined });
+      if (!selected && choice !== inherit) continue;
+      if (synthesis) {
+        analysis.synthesisModel = selected ? { provider: selected.provider, modelId: selected.id } : undefined;
+      } else if (selected) {
+        analysis.provider = selected.provider;
+        analysis.modelId = selected.id;
+        analysis.thinkingLevel = undefined;
+      }
+      if ((synthesis || !analysis.synthesisModel) && analysis.synthesisThinkingLevel) {
+        const target =
+          selected ?? (analysis.provider ? ctx.modelRegistry.find(analysis.provider, analysis.modelId) : ctx.model);
+        if (!getSupportedThinkingLevels(target).includes(analysis.synthesisThinkingLevel)) {
+          analysis.synthesisThinkingLevel = undefined;
+        }
+      }
+      saveAnalyzeGapConfig(analysis);
     }
   }
 }

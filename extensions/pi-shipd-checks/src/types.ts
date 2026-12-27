@@ -112,6 +112,7 @@ export interface AnalyzeGapConfig {
   modelId: string;
   synthesisModel?: { provider: string; modelId: string };
   thinkingLevel?: ThinkingLevel;
+  synthesisThinkingLevel?: ThinkingLevel;
   timeoutMinutes: number;
 }
 
