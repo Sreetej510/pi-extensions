@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { planAnalysis } from "./analysis-plan.js";
+import { AnalysisPool, planAnalysis } from "./analysis-plan.js";
 import { isAnalyzeProjectEnabled, loadAnalyzeGapConfig } from "./config.js";
 import { getChangedCodeDiff, listChangedCodeFiles } from "./git.js";
 import { formatDuration } from "./report.js";
@@ -329,7 +329,8 @@ function createSummaryTool(capture: { issues?: string[] }): ToolDefinition<typeo
   };
 }
 
-let running = false;
+const activeReviews = new Set<string>();
+let sharedPool: AnalysisPool | undefined;
 
 export function registerAnalysisTools(pi: ExtensionAPI): void {
   registerAnalysisTool(pi, GAP_FINDER_TOOL_NAME);
@@ -345,6 +346,7 @@ function registerAnalysisTool(
   pi.registerTool({
     name,
     label,
+    executionMode: "parallel",
     renderCall(_args, theme, context) {
       const state = context.state as {
         startedAt?: number;
@@ -385,17 +387,17 @@ function registerAnalysisTool(
     promptSnippet: isGapFinder ? "Find behavioral test gaps" : "Precheck solution quality",
     promptGuidelines: isGapFinder
       ? [
-          "Call gap-finder only for explicit behavioral test-gap requests. Run one invocation at a time.",
+          "Call gap-finder only for explicit behavioral test-gap requests. One gap-finder can run alongside one solution-precheck.",
           "Validate each reported gap before changing tests.",
         ]
       : [
-          "Call solution-precheck only for an explicit solution audit. Run one invocation at a time.",
+          "Call solution-precheck only for an explicit solution audit. One solution-precheck can run alongside one gap-finder.",
           "Verify each reported defect before making changes.",
         ],
     parameters: Type.Object({}),
     async execute(_id, _params, signal, onUpdate, ctx) {
       if (!isAnalyzeProjectEnabled(ctx.cwd)) throw new Error("Enable analysis tools with /analyze:on.");
-      if (running) throw new Error("An analysis run is already in progress.");
+      if (activeReviews.has(name)) throw new Error(`${label} is already running.`);
       if (!existsSync(join(ctx.cwd, "agent_prompt.md"))) {
         throw new Error("Missing required file in project root: agent_prompt.md");
       }
@@ -412,7 +414,9 @@ function registerAnalysisTool(
         return model;
       }
       const analysisModel = resolveModel(config, "analysis");
-      running = true;
+      activeReviews.add(name);
+      sharedPool ??= new AnalysisPool(config.concurrency);
+      const pool = sharedPool;
       try {
         signal?.throwIfAborted();
         onUpdate?.({
@@ -432,7 +436,11 @@ function registerAnalysisTool(
         const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
         const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });
 
-        async function review(prompt: string, synthesize = false) {
+        function review(prompt: string, synthesize = false) {
+          return pool.run(stop, () => runSession(prompt, synthesize));
+        }
+
+        async function runSession(prompt: string, synthesize: boolean) {
           stop.throwIfAborted();
           const model =
             synthesize && config.synthesisModel ? resolveModel(config.synthesisModel, "synthesis") : analysisModel;
@@ -481,7 +489,7 @@ function registerAnalysisTool(
           }
         }
 
-        const limit = Math.min(config.concurrency, paragraphs.length);
+        const limit = Math.min(pool.limit, paragraphs.length);
         const results: Awaited<ReturnType<typeof review>>[] = [];
         let next = 0;
         let completed = 0;
@@ -545,7 +553,8 @@ function registerAnalysisTool(
           details: isGapFinder ? { testGaps: list } : { solutionAuditFindings: list },
         };
       } finally {
-        running = false;
+        activeReviews.delete(name);
+        if (!activeReviews.size) sharedPool = undefined;
       }
     },
   });
