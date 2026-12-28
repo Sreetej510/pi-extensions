@@ -13,6 +13,7 @@ import { Type } from "typebox";
 import { planAnalysis } from "./analysis-plan.js";
 import { isAnalyzeProjectEnabled, loadAnalyzeGapConfig } from "./config.js";
 import { getChangedCodeDiff, listChangedCodeFiles } from "./git.js";
+import { formatDuration } from "./report.js";
 import { loadFairnessRules, loadGapRules, loadSolutionRules, loadTestGuidelines } from "./rubric.js";
 import type { SolutionAuditFinding, TestGapFinal } from "./types.js";
 
@@ -103,7 +104,7 @@ function buildSentenceGapFinderPrompt(
   gapRules: string,
   fairnessRules: string,
   codeFiles: string[],
-  requirements: string[],
+  paragraph: string,
 ): string {
   const parts = [
     ...gapFinderPreamble(
@@ -113,9 +114,9 @@ function buildSentenceGapFinderPrompt(
       codeFiles,
     ),
     "",
-    "Read the full prompt for context. Check every requirement in the assigned paragraphs below against the entire relevant test suite, " +
+    "Read the full prompt for context. Check every requirement in the assigned paragraph below against the entire relevant test suite, " +
       "including tests outside your starting files. Report gaps only for these assigned requirements.",
-    requirements.join("\n\n"),
+    paragraph,
     "",
     "For each sentence, inspect the relevant source files and closest analogues with read/grep/find/ls. Trace public " +
       "contracts, branches, guards, early returns, state transitions, side effects, boundary handling, and prohibited " +
@@ -183,7 +184,7 @@ function buildSolutionAuditPrompt(
   solutionRules: string,
   codeFiles: string[],
   changedCodeDiff: string,
-  requirements: string[],
+  paragraph: string,
 ): string {
   const parts = [
     "You are a strict post-implementation solution-quality reviewer for a coding-agent benchmark task.",
@@ -203,8 +204,8 @@ function buildSolutionAuditPrompt(
       "or personal style preferences.",
     "",
     "Mandatory full-audit procedure — complete every step before calling the report tool:",
-    "Read the full prompt for context. Focus on the requirements in these assigned paragraphs and the code paths that implement them.",
-    requirements.join("\n\n"),
+    "Read the full prompt for context. Focus on the requirements in this assigned paragraph and the code paths that implement them.",
+    paragraph,
     "",
     "1. Read `agent_prompt.md` and the relevant changed code files completely enough to understand the assigned changes, " +
       "control flow, public boundaries, state transitions, error handling, cleanup, and compatibility behavior.",
@@ -344,8 +345,29 @@ function registerAnalysisTool(
   pi.registerTool({
     name,
     label,
-    renderCall(_args, theme) {
-      return new Text(theme.fg("toolTitle", theme.bold(label)), 0, 0);
+    renderCall(_args, theme, context) {
+      const state = context.state as {
+        startedAt?: number;
+        durationMs?: number;
+        timer?: ReturnType<typeof setInterval>;
+      };
+      const running = context.executionStarted && context.isPartial && !context.isError;
+      if (running) {
+        state.startedAt ??= Date.now();
+        state.timer ??= setInterval(context.invalidate, 1_000);
+      } else if (state.timer) {
+        clearInterval(state.timer);
+        state.timer = undefined;
+      }
+      const elapsed = state.startedAt === undefined ? undefined : Date.now() - state.startedAt;
+      if (!running) state.durationMs ??= context.durationMs ?? elapsed;
+      const duration = running ? elapsed : state.durationMs;
+      const title = theme.fg("toolTitle", theme.bold(label));
+      const timing =
+        duration === undefined
+          ? ""
+          : theme.fg("muted", `  ${running ? "Elapsed" : "Took"} ${formatDuration(duration)}`);
+      return new Text(title + timing, 0, 0);
     },
     renderResult(result, options, theme, context) {
       if (options.isPartial || context.isError) {
@@ -400,7 +422,7 @@ function registerAnalysisTool(
           details: {},
         });
         const problem = readFileSync(join(ctx.cwd, "agent_prompt.md"), "utf8");
-        const groups = planAnalysis(problem, config.concurrency);
+        const paragraphs = planAnalysis(problem);
         const codeFiles = await listChangedCodeFiles(pi, ctx.cwd, signal);
         const changedCodeDiff = isGapFinder ? "" : await getChangedCodeDiff(pi, ctx.cwd, codeFiles, signal);
         const rules = isGapFinder ? loadGapRules() : loadSolutionRules();
@@ -459,17 +481,26 @@ function registerAnalysisTool(
           }
         }
 
+        const limit = Math.min(config.concurrency, paragraphs.length);
+        const results: Awaited<ReturnType<typeof review>>[] = [];
+        let next = 0;
         let completed = 0;
-        progress(`Reviewing prompt in ${groups.length} parts (0/${groups.length} done)`);
-        const workers = groups.map(async (requirements) => {
-          const prompt = isGapFinder
-            ? buildSentenceGapFinderPrompt(rubric, rules, fairness, codeFiles, requirements)
-            : buildSolutionAuditPrompt(rules, codeFiles, changedCodeDiff, requirements);
-          const result = await review(prompt);
-          progress(`Reviewing prompt in ${groups.length} parts (${++completed}/${groups.length} done)`);
-          return result;
+        const showProgress = () => progress(`Reviewing paragraphs (${completed}/${paragraphs.length} done)`);
+        showProgress();
+        const workers = Array.from({ length: limit }, async () => {
+          while (next < paragraphs.length) {
+            stop.throwIfAborted();
+            const index = next++;
+            const paragraph = paragraphs[index];
+            const prompt = isGapFinder
+              ? buildSentenceGapFinderPrompt(rubric, rules, fairness, codeFiles, paragraph)
+              : buildSolutionAuditPrompt(rules, codeFiles, changedCodeDiff, paragraph);
+            results[index] = await review(prompt);
+            completed++;
+            showProgress();
+          }
         });
-        const results = await Promise.all(workers).catch(async (error) => {
+        await Promise.all(workers).catch(async (error) => {
           controller.abort();
           await Promise.allSettled(workers);
           throw error;
@@ -480,7 +511,7 @@ function registerAnalysisTool(
         let issues = isGapFinder
           ? gaps.map((gap) => gap.description)
           : findings.map((finding) => `${finding.subject}: ${finding.problem}`);
-        if (groups.length > 1 && candidates.length) {
+        if (paragraphs.length > 1 && candidates.length) {
           progress("Verifying and merging findings...");
           const synthesis = await review(
             [
