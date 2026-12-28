@@ -416,14 +416,12 @@ function registerAnalysisTool(
       activeReviews.add(name);
       try {
         signal?.throwIfAborted();
-        onUpdate?.({
-          content: [
-            { type: "text", text: isGapFinder ? "Finding behavioral test gaps..." : "Prechecking solution quality..." },
-          ],
-          details: {},
-        });
         const problem = readFileSync(join(ctx.cwd, "agent_prompt.md"), "utf8");
         const paragraphs = planAnalysis(problem);
+        let completed = 0;
+        const showProgress = () =>
+          onUpdate?.({ content: [{ type: "text", text: `Completed ${completed}/${paragraphs.length}` }], details: {} });
+        showProgress();
         const codeFiles = await listChangedCodeFiles(pi, ctx.cwd, signal);
         const changedCodeDiff = isGapFinder ? "" : await getChangedCodeDiff(pi, ctx.cwd, codeFiles, signal);
         const rules = isGapFinder ? loadGapRules() : loadSolutionRules();
@@ -431,15 +429,6 @@ function registerAnalysisTool(
         const rubric = isGapFinder ? loadTestGuidelines() : "";
         const controller = new AbortController();
         const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-        const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });
-        const limit = Math.min(config.concurrency, paragraphs.length);
-        let active = 0;
-        let peak = 0;
-        let completed = 0;
-        const showProgress = () =>
-          progress(
-            `Workers: ${active} active, ${peak} peak, limit ${config.concurrency}  ·  Paragraphs: ${completed}/${paragraphs.length} done`,
-          );
 
         async function review(prompt: string, synthesize = false) {
           stop.throwIfAborted();
@@ -478,11 +467,6 @@ function registerAnalysisTool(
           deadline.addEventListener("abort", abort, { once: true });
           try {
             deadline.throwIfAborted();
-            if (!synthesize) {
-              active++;
-              peak = Math.max(peak, active);
-              showProgress();
-            }
             await session.prompt(prompt);
             deadline.throwIfAborted();
             if (!capture.issues && !capture.gaps && !capture.findings) {
@@ -492,13 +476,12 @@ function registerAnalysisTool(
           } finally {
             deadline.removeEventListener("abort", abort);
             session.dispose();
-            if (!synthesize) active--;
           }
         }
 
+        const limit = Math.min(config.concurrency, paragraphs.length);
         const results: Awaited<ReturnType<typeof review>>[] = [];
         let next = 0;
-        progress(`Starting ${limit} workers for ${paragraphs.length} paragraphs (limit ${config.concurrency})...`);
         const workers = Array.from({ length: limit }, async () => {
           while (next < paragraphs.length) {
             stop.throwIfAborted();
@@ -524,7 +507,6 @@ function registerAnalysisTool(
           ? gaps.map((gap) => gap.description)
           : findings.map((finding) => `${finding.subject}: ${finding.problem}`);
         if (paragraphs.length > 1 && candidates.length) {
-          progress(`Verifying and merging findings (peak: ${peak} workers)...`);
           const synthesis = await review(
             [
               "Independently verify the candidate findings below against the full agent_prompt.md and relevant repository files.",
