@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { AnalysisPool, planAnalysis } from "./analysis-plan.js";
+import { planAnalysis } from "./analysis-plan.js";
 import { isAnalyzeProjectEnabled, loadAnalyzeGapConfig } from "./config.js";
 import { getChangedCodeDiff, listChangedCodeFiles } from "./git.js";
 import { formatDuration } from "./report.js";
@@ -330,7 +330,6 @@ function createSummaryTool(capture: { issues?: string[] }): ToolDefinition<typeo
 }
 
 const activeReviews = new Set<string>();
-let sharedPool: AnalysisPool | undefined;
 
 export function registerAnalysisTools(pi: ExtensionAPI): void {
   registerAnalysisTool(pi, GAP_FINDER_TOOL_NAME);
@@ -415,8 +414,6 @@ function registerAnalysisTool(
       }
       const analysisModel = resolveModel(config, "analysis");
       activeReviews.add(name);
-      sharedPool ??= new AnalysisPool(config.concurrency);
-      const pool = sharedPool;
       try {
         signal?.throwIfAborted();
         onUpdate?.({
@@ -436,11 +433,7 @@ function registerAnalysisTool(
         const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
         const progress = (text: string) => onUpdate?.({ content: [{ type: "text", text }], details: {} });
 
-        function review(prompt: string, synthesize = false) {
-          return pool.run(stop, () => runSession(prompt, synthesize));
-        }
-
-        async function runSession(prompt: string, synthesize: boolean) {
+        async function review(prompt: string, synthesize = false) {
           stop.throwIfAborted();
           const model =
             synthesize && config.synthesisModel ? resolveModel(config.synthesisModel, "synthesis") : analysisModel;
@@ -489,7 +482,7 @@ function registerAnalysisTool(
           }
         }
 
-        const limit = Math.min(pool.limit, paragraphs.length);
+        const limit = Math.min(config.concurrency, paragraphs.length);
         const results: Awaited<ReturnType<typeof review>>[] = [];
         let next = 0;
         let completed = 0;
@@ -554,7 +547,6 @@ function registerAnalysisTool(
         };
       } finally {
         activeReviews.delete(name);
-        if (!activeReviews.size) sharedPool = undefined;
       }
     },
   });
