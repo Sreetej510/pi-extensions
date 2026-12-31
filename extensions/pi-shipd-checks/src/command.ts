@@ -40,7 +40,6 @@ import { requirePatchesCreated, runCreatePatches, snapshotGitHead } from "./git.
 import { extractNewFilesFromPatch } from "./patch.js";
 import { PROGRESS_WIDGET_KEY, renderProgressLines } from "./progress.js";
 import { buildRunSummary, formatLocalTimestamp, loadExistingReport, mergeReport, REQUIRED_FILES } from "./report.js";
-import { loadFairnessRules, loadGapRules, loadTestGuidelines } from "./rubric.js";
 import { SOLVER_ARTIFACTS_DIRNAME } from "./solvergap.js";
 import { endReview, isReviewInProgress, startReview } from "./state.js";
 import { analyzeToolSettingChanged } from "./tool-sync.js";
@@ -686,9 +685,6 @@ export function registerChecksCommand(pi: ExtensionAPI) {
               config: reviewerConfig,
               taskPrompt,
               solverResults,
-              testGuidelines: loadTestGuidelines(),
-              fairnessRules: loadFairnessRules(),
-              gapRules: loadGapRules(),
               hasReferenceSolution: existsSync(join(ctx.cwd, "solution.patch")),
               cancelSignal: abort.signal,
             });

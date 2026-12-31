@@ -33,33 +33,34 @@ function toWslPath(value: string): string | undefined {
 /**
  * Lists changed, existing code files to give read-only analysis agents a
  * concrete starting set. Patch, markdown, Dockerfile, and shell files are
- * intentionally excluded; untracked code files are included as well.
+ * intentionally excluded. Solution audits also need removed paths for the HEAD diff.
  */
 export async function listChangedCodeFiles(
   pi: ExtensionAPI,
   repoDir: string,
   cancelSignal?: AbortSignal,
+  includeDeleted = false,
 ): Promise<string[]> {
   if (cancelSignal?.aborted) return [];
 
-  const changed = await pi.exec("git", ["diff", "--name-only", "HEAD", "--"], {
+  const changed = await pi.exec("git", ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"], {
     cwd: repoDir,
     timeout: 15_000,
     signal: cancelSignal,
   });
-  const untracked = await pi.exec("git", ["ls-files", "--others", "--exclude-standard"], {
+  const untracked = await pi.exec("git", ["ls-files", "-z", "--others", "--exclude-standard"], {
     cwd: repoDir,
     timeout: 15_000,
     signal: cancelSignal,
   });
 
   const names = [
-    ...(changed.code === 0 ? changed.stdout.split(/\r?\n/) : []),
-    ...(untracked.code === 0 ? untracked.stdout.split(/\r?\n/) : []),
+    ...(changed.code === 0 ? changed.stdout.split("\0") : []),
+    ...(untracked.code === 0 ? untracked.stdout.split("\0") : []),
   ]
     .map(normalizeCodeFileName)
     .filter(isIncludedCodeFile)
-    .filter((name) => existsSync(join(repoDir, name)));
+    .filter((name) => includeDeleted || existsSync(join(repoDir, name)));
 
   return [...new Set(names)];
 }
@@ -75,14 +76,12 @@ export async function getChangedCodeDiff(
   codeFiles: string[],
   cancelSignal?: AbortSignal,
 ): Promise<string> {
-  const includedCodeFiles = [...new Set(codeFiles.map(normalizeCodeFileName).filter(isIncludedCodeFile))].filter(
-    (name) => existsSync(join(repoDir, name)),
-  );
+  const includedCodeFiles = [...new Set(codeFiles.map(normalizeCodeFileName).filter(isIncludedCodeFile))];
   if (cancelSignal?.aborted || includedCodeFiles.length === 0) return "";
 
   const diff = await pi.exec(
     "git",
-    ["diff", "HEAD", "--no-ext-diff", "--no-color", "--unified=20", "--", ...includedCodeFiles],
+    ["--literal-pathspecs", "diff", "HEAD", "--no-ext-diff", "--no-color", "--unified=20", "--", ...includedCodeFiles],
     {
       cwd: repoDir,
       timeout: 30_000,
@@ -91,16 +90,20 @@ export async function getChangedCodeDiff(
   );
   if (cancelSignal?.aborted) return "";
 
-  const untracked = await pi.exec("git", ["ls-files", "--others", "--exclude-standard", "--", ...includedCodeFiles], {
-    cwd: repoDir,
-    timeout: 15_000,
-    signal: cancelSignal,
-  });
+  const untracked = await pi.exec(
+    "git",
+    ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--", ...includedCodeFiles],
+    {
+      cwd: repoDir,
+      timeout: 15_000,
+      signal: cancelSignal,
+    },
+  );
   if (cancelSignal?.aborted) return "";
 
   const untrackedNames =
     untracked.code === 0
-      ? new Set(untracked.stdout.split(/\r?\n/).map(normalizeCodeFileName).filter(isIncludedCodeFile))
+      ? new Set(untracked.stdout.split("\0").map(normalizeCodeFileName).filter(isIncludedCodeFile))
       : new Set<string>();
   const untrackedDiffs = [...untrackedNames]
     .map((name) => formatUntrackedCodeDiff(repoDir, name))

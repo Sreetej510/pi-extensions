@@ -14,12 +14,14 @@ For `/checks --solve`:
 6. Runs the Codex CLI solvers inside one AWS ECS Fargate Spot task. A Spot interruption retries the task and resumes completed solver indexes. The solvers use your local ChatGPT Codex login (`$CODEX_HOME/auth.json`, default `~/.codex/auth.json`). Before each run the extension reads the access token's expiry and, when the login might expire (or be old enough for Codex to refresh it) before the task and its Spot retries can finish, forces a refresh through `codex app-server` first; a refresh on Fargate would rotate the refresh token and sign out your local login. The checked login is transferred through a private, server-side-encrypted S3 object and copied into each solver's private `CODEX_HOME` (`cli_auth_credentials_store=file`). Each Codex process runs under its own unprivileged UID with a private `CODEX_HOME`, a scrubbed environment (no AWS or transport variables), and `--dangerously-bypass-approvals-and-sandbox`, because Fargate lacks the user-namespace/Landlock support Codex's own Linux sandbox needs. `shell_environment_policy.exclude` keeps credential, AWS and harness variables out of every command Codex runs; the solver's commands share its UID and can read that solver's copy of `auth.json`. The temporary login copy and run objects are deleted after the task stops.
 7. Posts a chat summary and logs results in `.pi/shipd-checks/<runId>/`, including `agent_steps.jsonl` per solver, and `shipd_report.json` in your project root.
 
+The reviewer uses the embedded audit rules in `src/rubric.ts`. It checks for unfair assertions even when everyone passes and for missing coverage even when nobody passes. It distinguishes observed false passes from plausible gaps and reports setup problems separately. With a reference patch it also applies the solution rules to the comparison of implementation logic.
+
 Gap Finder and Solution Precheck can run together, with one active run of each tool. **Parallel analysis workers** applies independently to each tool. With a limit of 4, each review can run four workers at once, for up to eight in total. Each run uses the limit in effect when it starts.
 
-Each analysis tool assigns every paragraph of `agent_prompt.md` to a fresh read-only Pi session. Blank lines separate paragraphs. Wrapped lines, uninterrupted lists and fenced code blocks stay together. Each worker reads the full prompt for context. As soon as a slot opens, the next queued session starts. After all paragraphs finish, a multi-paragraph review with candidate findings runs one final session to verify the evidence and merge duplicates.
+Each analysis tool runs one read-only Pi session for the whole workflow and one per paragraph of `agent_prompt.md`. The workflow review traces callers, state transitions and public outputs across requirements. Blank lines separate paragraphs. Wrapped lines, uninterrupted lists and fenced code blocks stay together. All sessions share the configured concurrency limit for that tool. When any candidates are found, a final session verifies them and merges duplicates, even for a single paragraph.
 
-- `gap-finder` reports missing behavioral coverage in `details.testGaps`.
-- `solution-precheck` reports defects in the changed implementation in `details.solutionAuditFindings`.
+- `gap-finder` reports missing behavioral coverage in `details.testGaps`. It checks whether a specific broken implementation could pass, including cases where an unrelated guard masks the failure. Fairness rules filter proposed gaps. The tool does not audit tests for unfairness.
+- `solution-precheck` reports defects in the changed implementation in `details.solutionAuditFindings`. It traces concrete inputs and outcomes, checks compatibility and compares work against HEAD. Performance findings rely on code inspection. The tool runs no benchmarks.
 
 Both tools show only the final finding count in Pi’s tool result, even when expanded. The calling agent receives concise bullets and the same findings as an array of strings in the details field. Pi keeps the review evidence in memory and writes no analysis report.
 
@@ -205,5 +207,6 @@ extension tools are registered from their feature modules and synchronized in `t
 ```bash
 npm install
 npm run --workspace @sreetej510/pi-shipd-checks check     # biome + typecheck
+npm run --workspace @sreetej510/pi-shipd-checks test:analysis
 npm run --workspace @sreetej510/pi-shipd-checks format
 ```

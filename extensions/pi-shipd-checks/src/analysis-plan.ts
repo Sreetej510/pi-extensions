@@ -1,5 +1,6 @@
-/** Each paragraph gets a separate review session. Headings provide context in the full prompt. */
-export function planAnalysis(problem: string): string[] {
+/** A separate workflow review can follow a behavior across paragraph boundaries. */
+export function planAnalysis(problem: string): { paragraph?: string }[] {
+  if (!problem.trim()) throw new Error("agent_prompt.md is empty.");
   const paragraphs: string[] = [];
   let lines: string[] = [];
   let fence: string | undefined;
@@ -17,5 +18,6 @@ export function planAnalysis(problem: string): string[] {
   }
   if (lines.length) paragraphs.push(lines.join("\n"));
   const sections = paragraphs.filter((paragraph) => !/^#{1,6}\s+[^\n]+$/.test(paragraph));
-  return sections.length ? sections : [problem];
+  // The first assignment has no paragraph restriction.
+  return [{}, ...(sections.length ? sections : [problem]).map((paragraph) => ({ paragraph }))];
 }

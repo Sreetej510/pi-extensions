@@ -27,6 +27,7 @@
     "build": "node ../../scripts/build-extension.mjs && node scripts/build-fargate-worker.mjs",
     "prepublishOnly": "npm run build",
     "check": "biome check . && npm run typecheck",
+    "test:analysis": "node --test scripts/test-analysis.mjs",
     "format": "biome check --write .",
     "smoke:playwright-auth": "node scripts/playwright-auth-smoke.mjs",
     "smoke:playwright-quality": "node scripts/playwright-quality-concurrent-smoke.mjs",

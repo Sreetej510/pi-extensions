@@ -10,23 +10,13 @@ export async function runSolverReview(opts: {
   config: SolverReviewConfig;
   taskPrompt: string;
   solverResults: SolverRunResult[];
-  testGuidelines: string;
-  fairnessRules: string;
-  gapRules: string;
   /** Whether our solution.patch is in the workspace, so the reviewer also suggests improvements from the solvers. */
   hasReferenceSolution: boolean;
   cancelSignal: AbortSignal;
 }): Promise<SolverReviewResult> {
   const run = await runCodex({
     cwd: opts.tempDir,
-    prompt: buildSolverReviewPrompt(
-      opts.taskPrompt,
-      opts.solverResults,
-      opts.testGuidelines,
-      opts.fairnessRules,
-      opts.gapRules,
-      opts.hasReferenceSolution,
-    ),
+    prompt: buildSolverReviewPrompt(opts.taskPrompt, opts.solverResults, opts.hasReferenceSolution),
     config: opts.config,
     signal: opts.cancelSignal,
   });
