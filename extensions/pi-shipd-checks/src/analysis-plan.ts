@@ -1,5 +1,7 @@
 /** A separate workflow review can follow a behavior across paragraph boundaries. */
-export function planAnalysis(problem: string): { paragraph?: string }[] {
+export type Assignment = { kind: "workflow" | "assumptions" } | { kind: "paragraph"; paragraph: string };
+
+export function planAnalysis(problem: string): Assignment[] {
   if (!problem.trim()) throw new Error("agent_prompt.md is empty.");
   const paragraphs: string[] = [];
   let lines: string[] = [];
@@ -18,6 +20,9 @@ export function planAnalysis(problem: string): { paragraph?: string }[] {
   }
   if (lines.length) paragraphs.push(lines.join("\n"));
   const sections = paragraphs.filter((paragraph) => !/^#{1,6}\s+[^\n]+$/.test(paragraph));
-  // The first assignment has no paragraph restriction.
-  return [{}, ...(sections.length ? sections : [problem]).map((paragraph) => ({ paragraph }))];
+  return [
+    { kind: "workflow" },
+    { kind: "assumptions" },
+    ...(sections.length ? sections : [problem]).map((paragraph) => ({ kind: "paragraph" as const, paragraph })),
+  ];
 }

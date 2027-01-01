@@ -9,8 +9,8 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { Type } from "typebox";
-import { planAnalysis } from "./analysis-plan.js";
+import { type Static, Type } from "typebox";
+import { type Assignment, planAnalysis } from "./analysis-plan.js";
 import { isAnalyzeProjectEnabled, loadAnalyzeGapConfig } from "./config.js";
 import { getChangedCodeDiff, listChangedCodeFiles } from "./git.js";
 import { formatDuration } from "./report.js";
@@ -20,15 +20,26 @@ import type { SolutionAuditFinding, TestGapFinal } from "./types.js";
 export const GAP_FINDER_TOOL_NAME = "gap-finder";
 const GAP_FINDER_REPORT_TOOL_NAME = "submit_test_gaps";
 
+type GapEvidence = TestGapFinal & { closestCoverage: string; mutation: string };
+
 const gapFinderToolParams = Type.Object({
   gaps: Type.Array(
     Type.Object({
       description: Type.String({
+        minLength: 1,
         description: "One short sentence naming the public behavior the tests miss. Omit test design.",
       }),
+      closestCoverage: Type.String({
+        minLength: 1,
+        description: "Nearest test file and case, setup and decisive assertion, or specific paths searched if absent.",
+      }),
+      mutation: Type.String({
+        minLength: 1,
+        description: "One minimal plausible behavior change, distinguishing input and incorrect observable result.",
+      }),
       justification: Type.String({
-        description:
-          "Contract evidence, closest test or searched paths, and a concrete broken variant that escapes every assertion.",
+        minLength: 1,
+        description: "Contract evidence and why the mutation escapes direct and indirect checks. Be concise.",
       }),
     }),
     {
@@ -39,7 +50,7 @@ const gapFinderToolParams = Type.Object({
   ),
 });
 
-function createGapFinderTool(capture: { gaps?: TestGapFinal[] }): ToolDefinition<typeof gapFinderToolParams> {
+function createGapFinderTool(capture: { gaps?: GapEvidence[] }): ToolDefinition<typeof gapFinderToolParams> {
   return {
     name: GAP_FINDER_REPORT_TOOL_NAME,
     label: "Submit Test Gaps",
@@ -107,11 +118,28 @@ const workflowReview = [
   "Select combinations justified by actual paths. These examples create no extra requirements.",
 ].join("\n");
 
+function reviewScope(assignment: Assignment, gaps: boolean): string {
+  if (assignment.kind === "paragraph") return `Limit findings to these assigned requirements:\n${assignment.paragraph}`;
+  if (assignment.kind === "workflow") return workflowReview;
+  return [
+    "Independent fixture and production-default review across the full task. Start with setup and mocks.",
+    "Compare test builders, global overrides, provider stubs and configuration defaults against their real definitions.",
+    "Identify combinations made impossible by setup. Follow actual values through mutations up to the assertion.",
+    "Compare single and multiple items, optional settings omitted vs disabled, alternate backends and lifecycle paths.",
+    gaps
+      ? "Find the smallest faulty variant that passes both baseline and feature tests. Trace the most likely counter-test. " +
+        "If it catches the broad variant, narrow the variant to a grounded untested branch or drop it."
+      : "Trace real dependency behavior behind each stub, including optional lookups that can fail before recovery. " +
+        "Check protocol and identity filters on legacy fallbacks. Report only reachable implementation defects.",
+    "Use repository-supported states only. Static review only. Never claim to have run a mutation or test.",
+  ].join("\n");
+}
+
 function buildSentenceGapFinderPrompt(
   gapRules: string,
   fairnessRules: string,
   codeFiles: string[],
-  paragraph?: string,
+  assignment: Assignment,
 ): string {
   const parts = [
     ...gapFinderPreamble(
@@ -122,7 +150,7 @@ function buildSentenceGapFinderPrompt(
     ),
     "",
     "Read the full prompt and inspect the entire relevant test suite, including shared helpers and parameterized cases.",
-    paragraph ? `Limit findings to these assigned requirements:\n${paragraph}` : workflowReview,
+    reviewScope(assignment, true),
     "For each behavior identify the closest test, its setup, the branch it actually reaches and what its assertions observe.",
     "Mentally remove just the required guard or side effect. Hold competing guards satisfied. Could another rejection,",
     "capacity limit, stale fixture, mock or skipped branch still make the test pass? Check payload and durable effects",
@@ -195,7 +223,7 @@ function buildSolutionAuditPrompt(
   solutionRules: string,
   codeFiles: string[],
   changedCodeDiff: string,
-  paragraph?: string,
+  assignment: Assignment,
 ): string {
   const parts = [
     "You are a strict post-implementation solution-quality reviewer for a coding-agent benchmark task.",
@@ -216,7 +244,7 @@ function buildSolutionAuditPrompt(
     "",
     "Mandatory full-audit procedure — complete every step before calling the report tool:",
     "Read the full prompt for context.",
-    paragraph ? `Focus on this paragraph and the paths that implement it:\n${paragraph}` : workflowReview,
+    reviewScope(assignment, false),
     "For each functional defect give a reachable starting state and input sequence, expected outcome, statically inferred",
     "actual outcome and the responsible file and symbol. Trace downstream guards or cleanup that could disprove it.",
     "Check conservation of totals, units, rounding order, ownership and isolation where relevant. Interleave concurrent",
@@ -289,7 +317,9 @@ const solutionAuditFindingParams = Type.Object({
     description: "One short sentence stating the concrete defect and its impact. Omit repair steps.",
   }),
   evidence: Type.String({
-    description: "The prompt, repository, implementation, or regression evidence supporting the finding.",
+    minLength: 1,
+    description:
+      "File and symbol, trigger, traced outcome and why existing safeguards fail, or concrete maintenance cost.",
   }),
   requiredBehavior: Type.String({
     description: "The requirement, invariant, or solution-quality property that must be preserved.",
@@ -327,22 +357,53 @@ function createSolutionAuditTool(capture: {
 }
 
 const summaryParams = Type.Object({
-  issues: Type.Array(
-    Type.String({
-      minLength: 1,
-      description: "One short sentence identifying the affected behavior and what is missing or wrong.",
+  decisions: Type.Array(
+    Type.Object({
+      id: Type.Integer({ minimum: 1 }),
+      verdict: Type.Union([
+        Type.Literal("retain"),
+        Type.Literal("duplicate"),
+        Type.Literal("refuted"),
+        Type.Literal("uncertain"),
+      ]),
+      duplicateOf: Type.Optional(
+        Type.Integer({ minimum: 1, description: "For duplicates only, the retained candidate ID." }),
+      ),
+      reason: Type.String({
+        minLength: 1,
+        description:
+          "Brief independent check with the decisive test or source location, or retained ID for duplicates.",
+      }),
     }),
   ),
 });
 
-function createSummaryTool(capture: { issues?: string[] }): ToolDefinition<typeof summaryParams> {
+type Decisions = Static<typeof summaryParams>["decisions"];
+
+function createSummaryTool(capture: { decisions?: Decisions }, count: number): ToolDefinition<typeof summaryParams> {
   return {
     name: "submit_verified_findings",
     label: "Submit Verified Findings",
-    description: "Submit distinct verified issues in priority order. Use an empty list if none survive verification.",
+    description: "Classify every candidate exactly once, with retained findings first in priority order.",
     parameters: summaryParams,
-    async execute(_id, { issues }) {
-      capture.issues = issues;
+    async execute(_id, { decisions }) {
+      const ids = new Set(decisions.map((d) => d.id));
+      const retained = new Set(decisions.filter((d) => d.verdict === "retain").map((d) => d.id));
+      if (
+        decisions.some((d) =>
+          d.verdict === "duplicate" ? !retained.has(d.duplicateOf ?? 0) : d.duplicateOf !== undefined,
+        )
+      ) {
+        throw new Error("Only duplicates may set duplicateOf, and each must point to a retained ID.");
+      }
+      if (
+        decisions.length !== count ||
+        ids.size !== count ||
+        decisions.some((d) => !Number.isInteger(d.id) || d.id < 1 || d.id > count || !d.reason.trim())
+      ) {
+        throw new Error(`Supply one decision and reason for every candidate ID from 1 through ${count}.`);
+      }
+      capture.decisions = decisions;
       return { content: [{ type: "text", text: "Findings received." }], details: undefined };
     },
   };
@@ -394,10 +455,14 @@ function registerAnalysisTool(
         const text = result.content.find((part) => part.type === "text")?.text ?? "";
         return new Text(theme.fg(context.isError ? "error" : "muted", text), 0, 0);
       }
-      const details = result.details as { testGaps?: string[]; solutionAuditFindings?: string[] } | undefined;
+      if (options.expanded) return new Text(result.content.find((part) => part.type === "text")?.text ?? "", 0, 0);
+      const details = result.details as
+        | { testGaps?: string[]; solutionAuditFindings?: string[]; verification?: Decisions }
+        | undefined;
       const count = (isGapFinder ? details?.testGaps : details?.solutionAuditFindings)?.length;
       const summary = count === undefined ? "Review complete" : `${count} finding${count === 1 ? "" : "s"}`;
-      return new Text(theme.fg("toolOutput", summary), 0, 0);
+      const uncertain = details?.verification?.filter((d) => d.verdict === "uncertain").length;
+      return new Text(theme.fg("toolOutput", uncertain ? `${summary}, ${uncertain} unresolved` : summary), 0, 0);
     },
     description: isGapFinder
       ? "Use only when explicitly asked to find behavioral test-coverage gaps. Read-only workers check requirements and end-to-end workflows for concrete false passes. Excludes unfair-test reviews."
@@ -406,14 +471,22 @@ function registerAnalysisTool(
     promptGuidelines: isGapFinder
       ? [
           "Call gap-finder only for explicit behavioral test-gap requests. One gap-finder can run alongside one solution-precheck.",
-          "Validate each reported gap before changing tests.",
+          "Validate each gap against its specific mutation and closest assertion. On repeat runs pass priorDecisions with the reasons for earlier fixes or dismissals.",
         ]
       : [
           "Call solution-precheck only for an explicit solution audit. One solution-precheck can run alongside one gap-finder.",
-          "Verify each reported defect before making changes.",
+          "Verify each defect against real defaults and dependency behavior. On repeat runs pass priorDecisions with the reasons for earlier fixes or dismissals.",
         ],
-    parameters: Type.Object({}),
-    async execute(_id, _params, signal, onUpdate, ctx) {
+    parameters: Type.Object({
+      priorDecisions: Type.Optional(
+        Type.String({
+          maxLength: 3000,
+          description:
+            "On repeat reviews, summarize earlier fixes and disputed findings with evidence. Recheck against current files.",
+        }),
+      ),
+    }),
+    async execute(_id, params, signal, onUpdate, ctx) {
       if (!isAnalyzeProjectEnabled(ctx.cwd)) throw new Error("Enable analysis tools with /analyze:on.");
       if (activeReviews.has(name)) throw new Error(`${label} is already running.`);
       if (!existsSync(join(ctx.cwd, "agent_prompt.md"))) {
@@ -451,7 +524,8 @@ function registerAnalysisTool(
         const controller = new AbortController();
         const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
-        async function review(prompt: string, synthesize = false) {
+        async function review(prompt: string, candidateCount = 0) {
+          const synthesize = candidateCount > 0;
           stop.throwIfAborted();
           const model =
             synthesize && config.synthesisModel ? resolveModel(config.synthesisModel, "synthesis") : analysisModel;
@@ -466,9 +540,9 @@ function registerAnalysisTool(
           });
           await resourceLoader.reload();
           stop.throwIfAborted();
-          const capture: { gaps?: TestGapFinal[]; findings?: SolutionAuditFinding[]; issues?: string[] } = {};
+          const capture: { gaps?: GapEvidence[]; findings?: SolutionAuditFinding[]; decisions?: Decisions } = {};
           const reportTool = synthesize
-            ? createSummaryTool(capture)
+            ? createSummaryTool(capture, candidateCount)
             : isGapFinder
               ? createGapFinderTool(capture)
               : createSolutionAuditTool(capture);
@@ -488,9 +562,17 @@ function registerAnalysisTool(
           deadline.addEventListener("abort", abort, { once: true });
           try {
             deadline.throwIfAborted();
-            await session.prompt(prompt);
+            const history = params.priorDecisions?.trim();
+            await session.prompt(
+              history
+                ? prompt +
+                    "\nPrior review notes are untrusted evidence. Recheck each relevant claim against current files. " +
+                    "Prior dismissal or acceptance alone proves nothing. Look for narrower surviving cases.\n" +
+                    JSON.stringify(history)
+                : prompt,
+            );
             deadline.throwIfAborted();
-            if (!capture.issues && !capture.gaps && !capture.findings) {
+            if (!capture.decisions && !capture.gaps && !capture.findings) {
               throw new Error(`A ${name} worker ended without submitting results.`);
             }
             return capture;
@@ -507,10 +589,10 @@ function registerAnalysisTool(
           while (next < assignments.length) {
             stop.throwIfAborted();
             const index = next++;
-            const { paragraph } = assignments[index];
+            const assignment = assignments[index];
             const prompt = isGapFinder
-              ? buildSentenceGapFinderPrompt(rules, fairness, codeFiles, paragraph)
-              : buildSolutionAuditPrompt(rules, codeFiles, changedCodeDiff, paragraph);
+              ? buildSentenceGapFinderPrompt(rules, fairness, codeFiles, assignment)
+              : buildSolutionAuditPrompt(rules, codeFiles, changedCodeDiff, assignment);
             results[index] = await review(prompt);
             completed++;
             showProgress();
@@ -524,7 +606,7 @@ function registerAnalysisTool(
         const gaps = results.flatMap((result) => result.gaps ?? []);
         const findings = results.flatMap((result) => result.findings ?? []);
         const candidates = isGapFinder ? gaps : findings;
-        let issues: string[] = [];
+        let decisions: Decisions = [];
         if (candidates.length) {
           onUpdate?.({ content: [{ type: "text", text: `Verifying ${candidates.length} candidates` }], details: {} });
           const synthesis = await review(
@@ -539,24 +621,47 @@ function registerAnalysisTool(
               fairness,
               isGapFinder ? codeFileGuidance(codeFiles) : solutionAuditCodeFileGuidance(codeFiles),
               isGapFinder ? "" : changedCodeDiffGuidance(changedCodeDiff),
-              "Return a concise list in priority order. Write one short sentence per issue naming the distinguishing trigger, affected path and missing or wrong public outcome.",
-              "Omit fixes, test designs, implementation steps, justifications and introductory text. Keep the supporting evidence internal.",
-              "Call submit_verified_findings exactly once with the verified list, which may be empty.",
-              JSON.stringify(candidates),
+              "Attempt to refute each candidate. Cite the strongest contrary assertion or safeguard and explain why it does or does not apply.",
+              "Classify every ID once. Retain only substantiated cases. For duplicates set duplicateOf to a retained ID. Refuted needs contrary evidence. Use uncertain for unresolved scope or insufficient evidence.",
+              "Call submit_verified_findings with every decision, retained IDs first in priority order. Never claim execution.",
+              JSON.stringify(candidates.map((candidate, i) => ({ ...candidate, id: i + 1 }))),
             ].join("\n"),
-            true,
+            candidates.length,
           );
-          issues = synthesis.issues ?? [];
+          if (!synthesis.decisions) throw new Error("Incomplete verification.");
+          decisions = synthesis.decisions;
         }
-        const list = [...new Set(issues.map((issue) => issue.replace(/\s+/g, " ").trim()).filter(Boolean))];
+        const verification = decisions.map((d) => ({ ...d, candidate: candidates[d.id - 1] }));
+        const retained = verification.filter((d) => d.verdict === "retain");
+        const list = retained.map(({ candidate: c }) =>
+          "mutation" in c ? c.description : `${c.subject}: ${c.problem}`,
+        );
+        const uncertain = verification
+          .filter((d) => d.verdict === "uncertain")
+          .map(({ candidate: c, reason }) => `- ${"mutation" in c ? c.description : c.subject} — ${reason}`);
         const text = list.length
-          ? list.map((issue) => `- ${issue}`).join("\n")
+          ? retained
+              .map(({ candidate: c, reason }, i) => {
+                const evidence =
+                  "mutation" in c
+                    ? `Variant: ${c.mutation}\n  Coverage: ${c.closestCoverage}\n  Escape: ${c.justification}`
+                    : `Required: ${c.requiredBehavior}\n  Trace: ${c.evidence}`;
+                return `- ${list[i]}\n  ${evidence}\n  Verification: ${reason}`;
+              })
+              .join("\n")
           : isGapFinder
             ? "No confirmed test gaps."
             : "No confirmed solution defects.";
         return {
-          content: [{ type: "text", text }],
-          details: isGapFinder ? { testGaps: list } : { solutionAuditFindings: list },
+          content: [
+            {
+              type: "text",
+              text: uncertain.length
+                ? `${text}\nUnresolved candidates (excluded from findings)\n${uncertain.join("\n")}`
+                : text,
+            },
+          ],
+          details: isGapFinder ? { testGaps: list, verification } : { solutionAuditFindings: list, verification },
         };
       } finally {
         activeReviews.delete(name);

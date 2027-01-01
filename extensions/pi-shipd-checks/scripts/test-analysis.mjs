@@ -1,6 +1,6 @@
 ﻿import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -83,11 +83,12 @@ function fixture(t, problem, respond) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const run = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
   run("init", "-q");
-  const removed = join(cwd, "old[1].ts");
-  writeFileSync(removed, "export const removed = 1;\n");
-  run("add", "--", "old[1].ts");
-  run("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "base", "--no-gpg-sign");
-  unlinkSync(removed);
+  // Create a disposable HEAD containing a deleted file without touching the index.
+  execFileSync("git", ["fast-import", "--quiet"], {
+    cwd,
+    input:
+      "commit HEAD\ncommitter Test <test@example.org> 1700000000 +0000\ndata 4\nbase\nM 100644 inline old[1].ts\ndata <<END\nexport const removed = 1;\nEND\n\ndone\n",
+  });
   writeFileSync(join(cwd, "agent_prompt.md"), problem);
   writeFileSync(join(cwd, "new.ts"), "export const added = 2;\n");
   const tools = new Map();
@@ -104,10 +105,12 @@ function fixture(t, problem, respond) {
       dispose() {},
     },
   }));
-  return (name) =>
-    tools
-      .get(name)
-      .execute("id", {}, undefined, undefined, { cwd, model: {}, modelRegistry: { hasConfiguredAuth: () => true } });
+  return (name, params = {}) =>
+    tools.get(name).execute("id", params, undefined, undefined, {
+      cwd,
+      model: {},
+      modelRegistry: { hasConfiguredAuth: () => true },
+    });
 }
 
 test("a single paragraph gets workflow review and verification, gaps only", async (t) => {
@@ -116,18 +119,28 @@ test("a single paragraph gets workflow review and verification, gaps only", asyn
     calls.push(name);
     if (name === "submit_verified_findings") {
       assert.match(prompt, /another guard/);
-      return { issues: ["Duplicate offers escape detection.", "Duplicate offers escape detection."] };
+      return { decisions: [{ id: 1, verdict: "retain", reason: "Capacity masks duplicate offers in test_offer." }] };
     }
     assert.match(prompt, /Do not search for or report unfair tests/);
     assert.doesNotMatch(prompt, /old\[1\].ts/);
     return {
       gaps: prompt.includes("Review the whole task")
-        ? [{ description: "Duplicate offers", justification: "another guard masks duplicates" }]
+        ? [
+            {
+              description: "Duplicate offers",
+              closestCoverage: "test_offer",
+              mutation: "Remove the duplicate guard",
+              justification: "another guard masks duplicates",
+            },
+          ]
         : [],
     };
   });
-  assert.deepEqual((await review("gap-finder")).details, { testGaps: ["Duplicate offers escape detection."] });
-  assert.deepEqual(calls, ["submit_test_gaps", "submit_test_gaps", "submit_verified_findings"]);
+  const result = await review("gap-finder");
+  assert.deepEqual(result.details.testGaps, ["Duplicate offers"]);
+  assert.equal(result.details.verification[0].candidate.closestCoverage, "test_offer");
+  assert.match(result.content[0].text, /Remove the duplicate guard/);
+  assert.deepEqual(calls, ["submit_test_gaps", "submit_test_gaps", "submit_test_gaps", "submit_verified_findings"]);
 });
 
 test("solution review sees deleted and new files, keeps fences together and skips empty synthesis", async (t) => {
@@ -139,8 +152,65 @@ test("solution review sees deleted and new files, keeps fences together and skip
     prompts.push(prompt);
     return { findings: [] };
   });
-  assert.deepEqual((await review("solution-precheck")).details, { solutionAuditFindings: [] });
-  assert.equal(prompts.length, 3);
+  assert.deepEqual((await review("solution-precheck")).details, { solutionAuditFindings: [], verification: [] });
+  assert.equal(prompts.length, 4);
   assert.match(prompts[0], /Review the whole task/);
-  assert.match(prompts[2], /a\n\nb\n~~~/);
+  assert.match(prompts[1], /Independent fixture and production-default review/);
+  assert.match(prompts[3], /a\n\nb\n~~~/);
+});
+
+test("precheck preserves traces and separates rejected, duplicate and unresolved candidates", async (t) => {
+  const review = fixture(t, "Resolve endpoints.", (tool, prompt) => {
+    assert.match(prompt, /Previously fixed rollback/);
+    if (tool === "submit_verified_findings") {
+      assert.match(prompt, /lookup missing/);
+      return {
+        decisions: [
+          { id: 2, verdict: "retain", reason: "No catch for lookup failure." },
+          { id: 1, verdict: "refuted", reason: "Already guarded." },
+          { id: 3, verdict: "duplicate", duplicateOf: 2, reason: "Same as 2." },
+          { id: 4, verdict: "uncertain", reason: "Unavailable deployment config." },
+        ],
+      };
+    }
+    return {
+      findings: prompt.includes("Independent fixture")
+        ? ["guard", "lookup", "lookup again", "deployment"].map((subject) => ({
+            category: "regression",
+            subject,
+            problem: "Fails",
+            evidence: "service.py lookup missing",
+            requiredBehavior: "Return endpoints",
+          }))
+        : [],
+    };
+  });
+  const result = await review("solution-precheck", { priorDecisions: "Previously fixed rollback" });
+  assert.deepEqual(result.details.solutionAuditFindings, ["lookup: Fails"]);
+  assert.equal(result.details.verification.length, 4);
+  assert.match(result.content[0].text, /service.py lookup missing/);
+  assert.match(result.content[0].text, /Unavailable deployment config/);
+  assert.doesNotMatch(result.content[0].text, /Already guarded/);
+});
+
+test("verification cannot silently drop candidates or link to missing findings", async (t) => {
+  let decisions = [];
+  const review = fixture(t, "Validate.", (name, prompt) => {
+    if (name === "submit_verified_findings") return { decisions };
+    return {
+      gaps: prompt.includes("Independent fixture")
+        ? [
+            {
+              description: "Invalid input",
+              mutation: "Skip validation",
+              closestCoverage: "test_valid",
+              justification: "Only valid input",
+            },
+          ]
+        : [],
+    };
+  });
+  await assert.rejects(review("gap-finder"), /every candidate ID/);
+  decisions = [{ id: 1, verdict: "duplicate", duplicateOf: 2, reason: "Same" }];
+  await assert.rejects(review("gap-finder"), /retained ID/);
 });

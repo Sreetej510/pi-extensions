@@ -209,6 +209,9 @@ export function buildSolverReviewPrompt(
     "Trace cross-requirement workflows through callers and independent outputs. Check whether competing guards, " +
       "mocks or unchanged fixtures mask the missing behavior. Confirm the closest tests and indirect assertions " +
       "would miss the defect. Group repeated evidence by underlying issue and preserve independently failing paths.",
+    "For each gap identify one minimal faulty change and the strongest existing test that might catch it. " +
+      "Explain why the input at assertion time or the observed result still lets it pass. If caught, discard that claim. " +
+      "Separate refuted candidates from unresolved evidence. Use reported results only for the actual solver patches.",
     "",
     "Apply these fairness rules:",
     loadFairnessRules(),

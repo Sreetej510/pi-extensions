@@ -18,12 +18,12 @@ The reviewer uses the embedded audit rules in `src/rubric.ts`. It checks for unf
 
 Gap Finder and Solution Precheck can run together, with one active run of each tool. **Parallel analysis workers** applies independently to each tool. With a limit of 4, each review can run four workers at once, for up to eight in total. Each run uses the limit in effect when it starts.
 
-Each analysis tool runs one read-only Pi session for the whole workflow and one per paragraph of `agent_prompt.md`. The workflow review traces callers, state transitions and public outputs across requirements. Blank lines separate paragraphs. Wrapped lines, uninterrupted lists and fenced code blocks stay together. All sessions share the configured concurrency limit for that tool. When any candidates are found, a final session verifies them and merges duplicates, even for a single paragraph.
+Each analysis tool runs a workflow review, an independent review of fixture assumptions and production defaults, and one read-only Pi session per paragraph of `agent_prompt.md`. Blank lines separate paragraphs. Wrapped lines, uninterrupted lists and fenced code blocks stay together. All sessions share the configured concurrency limit for that tool. Workers use embedded rules with automatic project context loading disabled. Callers can supply up to 3,000 characters of `priorDecisions` for rechecking earlier findings. Reviews run independently when omitted.
 
 - `gap-finder` reports missing behavioral coverage in `details.testGaps`. It checks whether a specific broken implementation could pass, including cases where an unrelated guard masks the failure. Fairness rules filter proposed gaps. The tool does not audit tests for unfairness.
 - `solution-precheck` reports defects in the changed implementation in `details.solutionAuditFindings`. It traces concrete inputs and outcomes, checks compatibility and compares work against HEAD. Performance findings rely on code inspection. The tool runs no benchmarks.
 
-Both tools show only the final finding count in Pi’s tool result, even when expanded. The calling agent receives concise bullets and the same findings as an array of strings in the details field. Pi keeps the review evidence in memory and writes no analysis report.
+If workers submit candidates, a final session classifies every candidate. Expand the result to see supporting evidence and unresolved cases. Only retained findings count toward the original string arrays. `details.verification` preserves each candidate, decision, reason and duplicate link in the tool result. Both tools reason about hypothetical faults statically. They run no mutations and write no separate report.
 
 `quality-check` consumes Shipd tokens. Run one invocation per challenge at a time.
 
