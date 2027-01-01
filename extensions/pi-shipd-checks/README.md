@@ -25,7 +25,9 @@ Each analysis tool runs a workflow review, an independent review of fixture assu
 
 If workers submit candidates, a final session classifies every candidate. Expand the result to see supporting evidence and unresolved cases. Only retained findings count toward the original string arrays. `details.verification` preserves each candidate, decision, reason and duplicate link in the tool result. Both tools reason about hypothetical faults statically. They run no mutations and write no separate report.
 
-If a worker finishes without submitting a valid report, it gets one follow-up in the same session within the original timeout. Provider errors, cancellation and timeouts skip this follow-up. A missing report fails the review. The error identifies the stage, model and available stop or failure category.
+Each run calls `create_patches.sh` and requires both outputs. Gap Finder reviews coverage in `test.patch`. Solution Precheck audits `solution.patch`. Each uses the other patch for context. Generation and capture run one at a time across these two tools. Workers and verification share immutable snapshots with file indexes and read relevant hunks through `read_review_diff` in 12,000-character pages. Unrelated working tree files are excluded from automatic discovery.
+
+If a worker finishes without submitting a valid report, it gets one follow-up in the same session within the original timeout. Provider errors, cancellation and timeouts skip this follow-up. A missing report fails the review. The error identifies the stage, model and available stop or failure category, including overflow recovery failures removed from the session history.
 
 `quality-check` consumes Shipd tokens. Run one invocation per challenge at a time.
 

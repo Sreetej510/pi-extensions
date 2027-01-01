@@ -1,6 +1,6 @@
 /** Clean, non-mutating git HEAD snapshot into a scratch directory. */
 
-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getShellExecutable } from "./config.js";
@@ -13,125 +13,10 @@ export function bashQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-const EXCLUDED_CODE_FILE = /(?:\.patch|\.md|\.sh)$/i;
-const EXCLUDED_DOCKERFILE = /(?:^|\/)dockerfile(?:$|\.)/i;
-
-function normalizeCodeFileName(name: string): string {
-  return name.trim().replace(/\\/g, "/");
-}
-
-function isIncludedCodeFile(name: string): boolean {
-  return name.length > 0 && !EXCLUDED_CODE_FILE.test(name) && !EXCLUDED_DOCKERFILE.test(name);
-}
-
 function toWslPath(value: string): string | undefined {
   const slash = toSlashPath(value);
   const match = slash.match(/^([A-Za-z]):\/(.*)$/);
   return match ? `/mnt/${match[1].toLowerCase()}/${match[2]}` : undefined;
-}
-
-/**
- * Lists changed, existing code files to give read-only analysis agents a
- * concrete starting set. Patch, markdown, Dockerfile, and shell files are
- * intentionally excluded. Solution audits also need removed paths for the HEAD diff.
- */
-export async function listChangedCodeFiles(
-  pi: ExtensionAPI,
-  repoDir: string,
-  cancelSignal?: AbortSignal,
-  includeDeleted = false,
-): Promise<string[]> {
-  if (cancelSignal?.aborted) return [];
-
-  const changed = await pi.exec("git", ["diff", "--no-renames", "--name-only", "-z", "HEAD", "--"], {
-    cwd: repoDir,
-    timeout: 15_000,
-    signal: cancelSignal,
-  });
-  const untracked = await pi.exec("git", ["ls-files", "-z", "--others", "--exclude-standard"], {
-    cwd: repoDir,
-    timeout: 15_000,
-    signal: cancelSignal,
-  });
-
-  const names = [
-    ...(changed.code === 0 ? changed.stdout.split("\0") : []),
-    ...(untracked.code === 0 ? untracked.stdout.split("\0") : []),
-  ]
-    .map(normalizeCodeFileName)
-    .filter(isIncludedCodeFile)
-    .filter((name) => includeDeleted || existsSync(join(repoDir, name)));
-
-  return [...new Set(names)];
-}
-
-/**
- * Returns an in-memory unified diff for the changed code files. Tracked files
- * are diffed against HEAD; untracked files are represented as new-file diffs.
- * The diff is context for read-only auditors, not a patch they can apply.
- */
-export async function getChangedCodeDiff(
-  pi: ExtensionAPI,
-  repoDir: string,
-  codeFiles: string[],
-  cancelSignal?: AbortSignal,
-): Promise<string> {
-  const includedCodeFiles = [...new Set(codeFiles.map(normalizeCodeFileName).filter(isIncludedCodeFile))];
-  if (cancelSignal?.aborted || includedCodeFiles.length === 0) return "";
-
-  const diff = await pi.exec(
-    "git",
-    ["--literal-pathspecs", "diff", "HEAD", "--no-ext-diff", "--no-color", "--unified=20", "--", ...includedCodeFiles],
-    {
-      cwd: repoDir,
-      timeout: 30_000,
-      signal: cancelSignal,
-    },
-  );
-  if (cancelSignal?.aborted) return "";
-
-  const untracked = await pi.exec(
-    "git",
-    ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--", ...includedCodeFiles],
-    {
-      cwd: repoDir,
-      timeout: 15_000,
-      signal: cancelSignal,
-    },
-  );
-  if (cancelSignal?.aborted) return "";
-
-  const untrackedNames =
-    untracked.code === 0
-      ? new Set(untracked.stdout.split("\0").map(normalizeCodeFileName).filter(isIncludedCodeFile))
-      : new Set<string>();
-  const untrackedDiffs = [...untrackedNames]
-    .map((name) => formatUntrackedCodeDiff(repoDir, name))
-    .filter((value): value is string => value !== null);
-
-  return [diff.code === 0 ? diff.stdout.trimEnd() : "", ...untrackedDiffs]
-    .filter((value) => value.length > 0)
-    .join("\n\n");
-}
-
-function formatUntrackedCodeDiff(repoDir: string, name: string): string | null {
-  try {
-    const bytes = readFileSync(join(repoDir, name));
-    const path = name.replace(/\\/g, "/");
-    const header = [`diff --git a/${path} b/${path}`, "new file mode 100644", "--- /dev/null", `+++ b/${path}`];
-    if (bytes.includes(0)) return [...header, `Binary files /dev/null and b/${path} differ`].join("\n");
-
-    const content = bytes.toString("utf8").replace(/\r\n/g, "\n");
-    if (content.length === 0) return [...header, "@@ -0,0 +0,0 @@"].join("\n");
-    const hasFinalNewline = content.endsWith("\n");
-    const body = hasFinalNewline ? content.slice(0, -1) : content;
-    const lines = body.split("\n");
-    const result = [...header, `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`)];
-    if (!hasFinalNewline) result.push("\\ No newline at end of file");
-    return result.join("\n");
-  } catch {
-    return null;
-  }
 }
 
 type ExecResultSummary = { code: number; stderr?: string };

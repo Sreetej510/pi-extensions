@@ -1,12 +1,11 @@
 ﻿import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { build } from "esbuild";
 
-// Run the real analysis tools with scripted Pi sessions and a disposable Git repository.
+// Run the real analysis tools with scripted Pi sessions and a disposable workspace.
 const mocks = new Map([
   [
     "@earendil-works/pi-coding-agent",
@@ -78,30 +77,42 @@ test("solver reviewer separates fairness, false passes and optional reference co
   }
 });
 
-function fixture(t, problem, respond) {
+function fixture(t, problem, respond, setup) {
   const cwd = mkdtempSync(join(tmpdir(), "shipd-analysis-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const run = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
-  run("init", "-q");
-  // Create a disposable HEAD containing a deleted file without touching the index.
-  execFileSync("git", ["fast-import", "--quiet"], {
-    cwd,
-    input:
-      "commit HEAD\ncommitter Test <test@example.org> 1700000000 +0000\ndata 4\nbase\nM 100644 inline old[1].ts\ndata <<END\nexport const removed = 1;\nEND\n\ndone\n",
-  });
   writeFileSync(join(cwd, "agent_prompt.md"), problem);
   writeFileSync(join(cwd, "new.ts"), "export const added = 2;\n");
+  const generate =
+    setup?.(cwd) ??
+    (() => ({
+      "test.patch": "diff --git a/spec.ts b/spec.ts\n+test_marker",
+      "solution.patch":
+        "diff --git a/old[1].ts b/old[1].ts\n-export const removed = 1;\ndiff --git a/new.ts b/new.ts\n+export const added = 2;",
+    }));
   const tools = new Map();
   registerAnalysisTools({
     registerTool: (tool) => tools.set(tool.name, tool),
-    exec: async (_, args) => ({ code: 0, stdout: run(...args) }),
+    exec: async (_, args, options) => {
+      assert.deepEqual(args, ["create_patches.sh"]);
+      assert.equal(options.cwd, cwd);
+      const outputs = await generate();
+      if (!outputs) return { code: 1, stderr: "script failure" };
+      for (const [file, contents] of Object.entries(outputs)) writeFileSync(join(cwd, file), contents);
+      return { code: 0 };
+    },
   });
-  setSessionFactory(({ customTools: [report], tools }) => ({
+  setSessionFactory(({ customTools: [report, reader], tools }) => ({
     session: {
       messages: [],
+      subscribe(listener) {
+        this.emit = listener;
+        return () => {
+          this.emit = undefined;
+        };
+      },
       async prompt(prompt) {
-        assert.deepEqual(tools, ["read", "grep", "find", "ls", report.name]);
-        const params = respond(report.name, prompt, this.messages);
+        assert.deepEqual(tools, ["read", "grep", "find", "ls", report.name, "read_review_diff"]);
+        const params = await respond(report.name, prompt, this.messages, this.emit, reader);
         if (params !== undefined) await report.execute("id", params);
       },
       dispose() {},
@@ -114,6 +125,104 @@ function fixture(t, problem, respond) {
       modelRegistry: { hasConfiguredAuth: () => true },
     });
 }
+
+test("review inputs exclude solver artifacts and page large diffs for workers and verification", async (t) => {
+  const calls = [];
+  const review = fixture(
+    t,
+    "Check endpoints.",
+    async (tool, prompt, _messages, _emit, reader) => {
+      assert.doesNotMatch(prompt, /shipd_report|agent_steps|TRACE_MARKER|PRIVATE_DIFF_END/);
+      assert.ok(prompt.length < 80000);
+      if (tool === "submit_test_gaps") {
+        assert.match(prompt, /Review coverage in test.patch/);
+        assert.match((await reader.execute("id", { file: "test.patch", offset: 0 })).content[0].text, /test_marker/);
+        return { gaps: [] };
+      }
+      calls.push(tool);
+      const offset = Number(prompt.match(/(\d+) diff --git a\/huge.ts/)[1]);
+      const page = async (pos) => (await reader.execute("id", { file: "solution.patch", offset: pos })).content[0].text;
+      assert.match(await page(offset), /Next offset:/);
+      assert.match(await page(offset + 96000), /PRIVATE_DIFF_END/);
+      assert.match(await page(0), /-export const removed/);
+      if (tool === "submit_verified_findings") return { decisions: [{ id: 1, verdict: "refuted", reason: "guarded" }] };
+      return {
+        findings:
+          calls.length === 1
+            ? [{ category: "regression", subject: "A", problem: "B", evidence: "C", requiredBehavior: "D" }]
+            : [],
+      };
+    },
+    (cwd) => {
+      writeFileSync(join(cwd, "shipd_report.json"), "TRACE_MARKER");
+      return () => ({
+        "test.patch": "diff --git a/spec.ts b/spec.ts\n+test_marker",
+        "solution.patch":
+          "diff --git a/old.ts b/old.ts\n-export const removed\ndiff --git a/huge.ts b/huge.ts\n+" +
+          "a".repeat(100000) +
+          "PRIVATE_DIFF_END",
+      });
+    },
+  );
+  await review("gap-finder");
+  await review("solution-precheck");
+  assert.equal(calls.length, 4);
+});
+
+test("script failures and missing outputs stop analysis before any session starts", async (t) => {
+  for (const [outputs, error] of [
+    [null, /script failure/],
+    [{ "test.patch": "x" }, /did not create solution.patch/],
+    [{ "solution.patch": "x" }, /did not create test.patch/],
+  ]) {
+    const review = fixture(
+      t,
+      "Check endpoints.",
+      () => assert.fail("unexpected session"),
+      () => () => outputs,
+    );
+    await assert.rejects(review("solution-precheck"), error);
+  }
+});
+
+test("concurrent analyses isolate snapshots and serialize script calls", async (t) => {
+  let running = false;
+  let count = 0;
+  const review = fixture(
+    t,
+    "Check endpoints.",
+    async (tool, _prompt, _messages, _emit, reader) => {
+      const gaps = tool === "submit_test_gaps";
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const result = await reader.execute("id", { file: "solution.patch", offset: 0 });
+      assert.equal(result.content[0].text.split("\n")[0], gaps ? "first" : "second");
+      return gaps ? { gaps: [] } : { findings: [] };
+    },
+    () => async () => {
+      assert.equal(running, false);
+      running = true;
+      await Promise.resolve();
+      running = false;
+      return { "test.patch": "", "solution.patch": ++count === 1 ? "first" : "second" };
+    },
+  );
+  await Promise.all([review("gap-finder"), review("solution-precheck")]);
+  assert.equal(count, 2);
+});
+
+test("worker reports overflow even when Pi discards the assistant message", async (t) => {
+  let calls = 0;
+  const review = fixture(t, "Review.", (_tool, _prompt, _messages, emit) => {
+    calls++;
+    emit({
+      type: "message_end",
+      message: { role: "assistant", stopReason: "error", errorMessage: "context_length_exceeded private" },
+    });
+    emit({ type: "compaction_end", reason: "overflow", willRetry: false });
+  });
+  await assert.rejects(review("solution-precheck"), /workflow .*overflow recovery failed.*prompt characters/);
+  assert.equal(calls, 1);
+});
 
 test("a missing solution report is retried only in its original session", async (t) => {
   let retries = 0;
@@ -190,7 +299,7 @@ test("a single paragraph gets workflow review and verification, gaps only", asyn
       return { decisions: [{ id: 1, verdict: "retain", reason: "Capacity masks duplicate offers in test_offer." }] };
     }
     assert.match(prompt, /Do not search for or report unfair tests/);
-    assert.doesNotMatch(prompt, /old\[1\].ts/);
+    assert.match(prompt, /solution.patch only as context/);
     return {
       gaps: prompt.includes("Review the whole task")
         ? [
@@ -213,13 +322,18 @@ test("a single paragraph gets workflow review and verification, gaps only", asyn
 
 test("solution review sees deleted and new files, keeps fences together and skips empty synthesis", async (t) => {
   const prompts = [];
-  const review = fixture(t, "# Heading\n\nFirst\n\n~~~\na\n\nb\n~~~", (name, prompt) => {
-    assert.equal(name, "submit_solution_audit_findings");
-    assert.match(prompt, /-export const removed/);
-    assert.match(prompt, /\+export const added/);
-    prompts.push(prompt);
-    return { findings: [] };
-  });
+  const review = fixture(
+    t,
+    "# Heading\n\nFirst\n\n~~~\na\n\nb\n~~~",
+    async (name, prompt, _messages, _emit, reader) => {
+      assert.equal(name, "submit_solution_audit_findings");
+      const page = (await reader.execute("id", { file: "solution.patch", offset: 0 })).content[0].text;
+      assert.match(page, /-export const removed/);
+      assert.match(page, /\+export const added/);
+      prompts.push(prompt);
+      return { findings: [] };
+    },
+  );
   assert.deepEqual((await review("solution-precheck")).details, { solutionAuditFindings: [], verification: [] });
   assert.equal(prompts.length, 4);
   assert.match(prompts[0], /Review the whole task/);
