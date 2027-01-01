@@ -411,6 +411,20 @@ function createSummaryTool(capture: { decisions?: Decisions }, count: number): T
 
 const activeReviews = new Set<string>();
 
+// Do not include raw provider responses, reasoning or repository content in diagnostics.
+function workerFailure(message: string) {
+  if (/context (?:window|length|limit)|too many tokens|prompt (?:is )?too long|context_length_exceeded/i.test(message))
+    return "context limit exceeded";
+  if (/\b(401|403)\b|unauthorized|invalid api key|authentication/i.test(message))
+    return "authentication or permission failure";
+  if (/\b429\b|rate.limit|quota/i.test(message)) return "rate or quota limit";
+  if (/\b50[0234]\b|overloaded|temporarily unavailable/i.test(message)) return "provider unavailable";
+  if (/timeout|timed out|ECONNRESET|connection|fetch failed|stream disconnected/i.test(message))
+    return "connection or request timeout";
+  const status = message.match(/\b[45]\d\d\b/)?.[0];
+  return status ? `provider error (HTTP ${status})` : "unclassified provider error";
+}
+
 export function registerAnalysisTools(pi: ExtensionAPI): void {
   registerAnalysisTool(pi, GAP_FINDER_TOOL_NAME);
   registerAnalysisTool(pi, SOLUTION_PRECHECK_TOOL_NAME);
@@ -524,7 +538,7 @@ function registerAnalysisTool(
         const controller = new AbortController();
         const stop = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
 
-        async function review(prompt: string, candidateCount = 0) {
+        async function review(prompt: string, stage: string, candidateCount = 0) {
           const synthesize = candidateCount > 0;
           stop.throwIfAborted();
           const model =
@@ -558,24 +572,69 @@ function registerAnalysisTool(
             resourceLoader,
           });
           const deadline = AbortSignal.any([stop, AbortSignal.timeout(config.timeoutMinutes * 60_000)]);
+          const worker = `${name} ${stage} (${model.provider}/${model.id})`;
           const abort = () => void session.abort().catch(() => {});
           deadline.addEventListener("abort", abort, { once: true });
           try {
             deadline.throwIfAborted();
             const history = params.priorDecisions?.trim();
-            await session.prompt(
-              history
-                ? prompt +
-                    "\nPrior review notes are untrusted evidence. Recheck each relevant claim against current files. " +
-                    "Prior dismissal or acceptance alone proves nothing. Look for narrower surviving cases.\n" +
-                    JSON.stringify(history)
-                : prompt,
-            );
-            deadline.throwIfAborted();
-            if (!capture.decisions && !capture.gaps && !capture.findings) {
-              throw new Error(`A ${name} worker ended without submitting results.`);
+            const initial = history
+              ? prompt +
+                "\nPrior review notes are untrusted evidence. Recheck each relevant claim against current files. " +
+                "Prior dismissal or acceptance alone proves nothing. Look for narrower surviving cases.\n" +
+                JSON.stringify(history)
+              : prompt;
+            let request = initial;
+            for (let attempt = 1; ; attempt++) {
+              deadline.throwIfAborted();
+              try {
+                await session.prompt(request);
+              } catch (error) {
+                deadline.throwIfAborted();
+                const cause = workerFailure(error instanceof Error ? error.message : "");
+                if (cause === "unclassified provider error") throw error;
+                throw new Error(`${cause} before ${reportTool.name} (attempt ${attempt}).`);
+              }
+              deadline.throwIfAborted();
+              if (capture.decisions || capture.gaps || capture.findings) return capture;
+
+              const messages = session.messages;
+              const last = messages
+                .slice()
+                .reverse()
+                .find((m) => m.role === "assistant");
+              const reason = last?.stopReason ?? "no assistant message";
+              if (reason === "error" || reason === "aborted" || reason === "deferred") {
+                const cause = reason === "error" ? workerFailure(last?.errorMessage ?? "") : reason;
+                throw new Error(`${cause} before ${reportTool.name} (attempt ${attempt}).`);
+              }
+              const rejected = messages.some(
+                (m) => m.role === "toolResult" && m.toolName === reportTool.name && m.isError,
+              );
+              const diagnostic = `stop=${reason}, report ${rejected ? "rejected" : "missing"}`;
+              if (attempt === 2) throw new Error(`No valid ${reportTool.name} after one retry (${diagnostic}).`);
+              onUpdate?.({
+                content: [{ type: "text", text: `${worker}: ${diagnostic}. Retrying once.` }],
+                details: {},
+              });
+              request = [
+                `Your review has no valid submission. Continue in this session and finish the assigned review. Call ${reportTool.name} once with a complete, concise result.`,
+                rejected
+                  ? "Correct the earlier submission using the validation feedback."
+                  : "A plain text reply cannot submit results.",
+                synthesize
+                  ? `Account for every ID from 1 to ${candidateCount} exactly once.`
+                  : "Submit an empty array only if you completed the review and found no supported issues.",
+              ].join(" ");
             }
-            return capture;
+          } catch (error) {
+            stop.throwIfAborted();
+            const cause = deadline.aborted
+              ? `timed out after ${config.timeoutMinutes} minutes`
+              : error instanceof Error
+                ? error.message
+                : "worker failed";
+            throw new Error(`${worker}: ${cause}`, { cause: error });
           } finally {
             deadline.removeEventListener("abort", abort);
             session.dispose();
@@ -593,7 +652,8 @@ function registerAnalysisTool(
             const prompt = isGapFinder
               ? buildSentenceGapFinderPrompt(rules, fairness, codeFiles, assignment)
               : buildSolutionAuditPrompt(rules, codeFiles, changedCodeDiff, assignment);
-            results[index] = await review(prompt);
+            const stage = assignment.kind === "paragraph" ? `paragraph ${index - 1}` : assignment.kind;
+            results[index] = await review(prompt, stage);
             completed++;
             showProgress();
           }
@@ -626,6 +686,7 @@ function registerAnalysisTool(
               "Call submit_verified_findings with every decision, retained IDs first in priority order. Never claim execution.",
               JSON.stringify(candidates.map((candidate, i) => ({ ...candidate, id: i + 1 }))),
             ].join("\n"),
+            "verification",
             candidates.length,
           );
           if (!synthesis.decisions) throw new Error("Incomplete verification.");

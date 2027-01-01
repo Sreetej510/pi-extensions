@@ -98,9 +98,11 @@ function fixture(t, problem, respond) {
   });
   setSessionFactory(({ customTools: [report], tools }) => ({
     session: {
+      messages: [],
       async prompt(prompt) {
         assert.deepEqual(tools, ["read", "grep", "find", "ls", report.name]);
-        await report.execute("id", respond(report.name, prompt));
+        const params = respond(report.name, prompt, this.messages);
+        if (params !== undefined) await report.execute("id", params);
       },
       dispose() {},
     },
@@ -108,10 +110,76 @@ function fixture(t, problem, respond) {
   return (name, params = {}) =>
     tools.get(name).execute("id", params, undefined, undefined, {
       cwd,
-      model: {},
+      model: { provider: "test", id: "scripted" },
       modelRegistry: { hasConfiguredAuth: () => true },
     });
 }
+
+test("a missing solution report is retried only in its original session", async (t) => {
+  let retries = 0;
+  const review = fixture(t, "Check endpoints.", (_tool, prompt, messages) => {
+    if (prompt.includes("Review the whole task")) {
+      messages.push({ role: "assistant", stopReason: "stop" });
+      return;
+    }
+    if (messages.length) {
+      retries++;
+      assert.match(prompt, /Call submit_solution_audit_findings/);
+    }
+    return { findings: [] };
+  });
+  assert.deepEqual((await review("solution-precheck")).details.solutionAuditFindings, []);
+  assert.equal(retries, 1);
+});
+
+test("missing results never become a clean review and retries are bounded", async (t) => {
+  let calls = 0;
+  const review = fixture(t, "Check endpoints.", (_tool, _prompt, messages) => {
+    calls++;
+    messages.push({ role: "assistant", stopReason: "length" });
+  });
+  await assert.rejects(review("gap-finder"), /gap-finder workflow .*test\/scripted.*after one retry .*stop=length/);
+  assert.equal(calls, 2);
+});
+
+test("provider errors show the failing stage without exposing the raw response", async (t) => {
+  const review = fixture(t, "Check endpoints.", (_tool, prompt, messages) => {
+    if (prompt.includes("Limit findings")) {
+      messages.push({ role: "assistant", stopReason: "error", errorMessage: "429 rate limit token=private" });
+      return;
+    }
+    return { findings: [] };
+  });
+  await assert.rejects(review("solution-precheck"), (e) => {
+    assert.match(e.message, /solution-precheck paragraph 1 .*rate or quota limit.*attempt 1/);
+    assert.doesNotMatch(e.message, /private/);
+    return true;
+  });
+});
+
+test("verification can correct a rejected report without rerunning workers", async (t) => {
+  let workers = 0;
+  const review = fixture(t, "Check endpoints.", (tool, prompt, messages) => {
+    if (tool === "submit_verified_findings") {
+      if (!messages.length) {
+        messages.push({ role: "toolResult", toolName: tool, isError: true }, { role: "assistant", stopReason: "stop" });
+        return;
+      }
+      assert.match(prompt, /validation feedback/);
+      assert.match(prompt, /ID from 1 to 1/);
+      return { decisions: [{ id: 1, verdict: "retain", reason: "Verified" }] };
+    }
+    workers++;
+    return {
+      gaps:
+        workers === 1
+          ? [{ description: "Missing", mutation: "Skip", closestCoverage: "none", justification: "Missing check" }]
+          : [],
+    };
+  });
+  assert.deepEqual((await review("gap-finder")).details.testGaps, ["Missing"]);
+  assert.equal(workers, 3);
+});
 
 test("a single paragraph gets workflow review and verification, gaps only", async (t) => {
   const calls = [];
